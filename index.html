@@ -243,7 +243,7 @@ function position(p){
     for(const q of trail){
       if(t-q.t<10)continue;
       const d=Math.hypot((lat-q.lat)*111320,(lon-q.lon)*111320*Math.cos(lat*Math.PI/180)),sure=d-Math.max(accuracy,q.accuracy);
-      if(sure>100)far=Math.max(far,sure/(t-q.t));
+      if(sure>100&&sure/(t-q.t)<90)far=Math.max(far,sure/(t-q.t));
     }
     trail.push({lat,lon,accuracy,t});
   }
@@ -263,7 +263,7 @@ function position(p){
     if(d>400&&t-good.t<900&&(jump||d/(t-good.t)>5)){
       if(!jump){jump={hits:0,t};note('위치 건너뜀 '+Math.round(d)+'m, '+Math.round(t-good.t)+'초')}
       else if(t-jump.t>=3&&++jump.hits>=2){
-        if(!riding)setRide(true,'위치 건너뜀 '+(d/1000).toFixed(1)+'km');
+        if(!riding&&!(engine.spm()>80&&shake>1.2))setRide(true,'위치 건너뜀 '+(d/1000).toFixed(1)+'km');
         movingAt=t;good={lat,lon,t};jump=null;
       }
     }else{good={lat,lon,t};jump=null}
@@ -279,9 +279,9 @@ function position(p){
   alt=typeof altitude==='number'&&(altitudeAccuracy??99)<=30?{h:altitude-25,t,lat,lon}:null;
   // 야외 신호: 쓸 만한 고도, 거친 고도(오차 60m 이하)와 좋은 위치, 또는 오차 10m 이하 위치가 연달아 3번
   sharp=accuracy<=10?sharp+1:0;
-  if(alt||sharp>=3||(typeof altitude==='number'&&altitudeAccuracy<=60&&accuracy<=30))altOkAt=t;
+  if(alt||sharp>=3||(level==='지상'&&accuracy<=10)||(typeof altitude==='number'&&altitudeAccuracy<=60&&accuracy<=30))altOkAt=t;
   // 탈것 판별을 다듬기 위해 흔들림 크기도 남긴다
-  if(logged===t)note((alt?'고도 약 '+Math.round(alt.h)+'m':'고도 없음')+' (고도 오차 '+(typeof altitudeAccuracy==='number'?Math.round(altitudeAccuracy)+'m':'값 없음')+'), 흔들림 '+(samples.length>10?shake.toFixed(2):'센서 끊김'));
+  if(logged===t)note((alt?'고도 약 '+Math.round(alt.h)+'m':'고도 없음')+' [원래 값 '+(typeof altitude==='number'?Math.round(altitude)+'m':'없음')+']'+' (고도 오차 '+(typeof altitudeAccuracy==='number'?Math.round(altitudeAccuracy)+'m':'값 없음')+'), 흔들림 '+(samples.length>10?shake.toFixed(2):'센서 끊김'));
   where={accuracy,t};
   if(accuracy>200)return;            // 흐린 위치에서는 직전 타일 소리를 이어 간다
   // 오차 안에서 흔들린 것은 이동으로 치지 않는다
@@ -461,7 +461,7 @@ $('go').onclick=async()=>{
     build();ctx.resume();
     engine.reset();samples=[];lastData=0;lost=false;move=pace=shake=roll=0;rolled=false;wasState='';cell='';weights={};pads=new Map();where=alt=null;altBase=[];level='지상';levelCand='';levelFor=0;hits=fixAt=speed=fast=walkFor=movingAt=logged=0;trail=[];altOkAt=clock();gpsAt=0;farPos=good=jump=motif=anchor=null;drift=sharp=0;began=prev=clock();
     addEventListener('devicemotion',motion);
-    timer=setInterval(tick,100);$('go').textContent='멈추기';note('버전 12-24 저녁 9');
+    timer=setInterval(tick,100);$('go').textContent='멈추기';note('버전 12-24 저녁 10');
     wake();
     watch=navigator.geolocation?.watchPosition(position,e=>{note('위치를 못 받음: '+e.message);$('place').textContent='위치를 받지 못했습니다.'},{enableHighAccuracy:true,maximumAge:0});
     const p=await window.claude?.use?.('permissions');
