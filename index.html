@@ -223,8 +223,7 @@ function makeMotif(k){
   let h=hash(k);const r=n=>{const v=h%n;h=Math.floor(h/n)||hash(k+'+');return v};
   const root=[196,220,261.6,293.7,329.6][r(5)],type=['sine','triangle'][r(2)],bend=[1,1.02,1.5,.75][r(4)],gap=[.22,.34,.5][r(3)];
   const notes=Array.from({length:3+r(3)},()=>root*Math.pow(2,[0,2,4,7,9,12,14][r(7)]/12));
-  const chord=[1.5,1.335,1.26,1.2][r(4)],wave=['triangle','sawtooth'][r(2)],tone=[500,800,1300,2000][r(4)],pulse=[.15,.4,.9,1.8][r(4)];
-  return {root,type,bend,gap,notes,chord,wave,tone,pulse};
+  return {root,type,bend,gap,notes};
 }
 function playMotif(m,fresh,visits){
   m.notes.forEach((f,i)=>setTimeout(()=>{
@@ -288,6 +287,9 @@ function position(p){
   const i=Math.floor(x),j=Math.floor(y),fx=x-i,fy=y-j;
   weights={};
   [[0,0,(1-fx)*(1-fy)],[1,0,fx*(1-fy)],[0,1,(1-fx)*fy],[1,1,fx*fy]].forEach(([a,b,w])=>weights['t'+(j+b)+':'+(i+a)]=w);
+  // 네 화음이 고르게 섞이면 어디나 비슷하게 들리므로, 가장 가까운 타일이 뚜렷하게 남게 한다
+  const total=Object.values(weights).reduce((a,w)=>a+w**4,0);
+  for(const key in weights)weights[key]=weights[key]**4/total;
   const k='t'+Math.floor(y+.5)+':'+Math.floor(x+.5);
   if(k===cell)return;
   cell=k;const visits=cells[k]=(cells[k]||0)+1;
@@ -295,22 +297,44 @@ function position(p){
   motif={...makeMotif(k),fresh:visits===1,visits};motifIn=0;
   note(visits===1?'새로운 지역':'와 본 지역 ('+visits+'번째)');
 }
-// 타일마다 하나씩 흐르는 화음. 가중치를 따라 몇 초에 걸쳐 커지고 작아진다.
+// 타일 배경음의 질감 일곱 가지. 이웃한 타일은 항상 다른 질감이 된다.
+function texture(n,root,dest){
+  const nodes=[],gain=v=>{const g=ctx.createGain();g.gain.value=v;return g};
+  const osc=(type,hz,to)=>{const o=ctx.createOscillator();o.type=type;o.frequency.value=hz;o.connect(to);o.start();nodes.push(o);return o};
+  const lfo=(type,hz,depth,target)=>{const g=gain(depth);g.connect(target);osc(type,hz,g)};
+  const filter=(type,hz,q,to)=>{const f=ctx.createBiquadFilter();f.type=type;f.frequency.value=hz;f.Q.value=q;f.connect(to);return f};
+  const hiss=to=>{const src=ctx.createBufferSource();src.buffer=noise;src.loop=true;src.connect(to);src.start();nodes.push(src)};
+  const am=(level,to)=>{const g=gain(level);g.connect(to);return g};
+  if(n===0){ // 따뜻한 화음
+    const a=am(.3,dest);for(const r of [.5,1,1.26,1.5])osc('sine',root*r,a);
+  }else if(n===1){ // 휘파람 같은 바람
+    for(const r of [4,6]){const a=am(5,dest),f=filter('bandpass',root*r,30,a);hiss(f);lfo('sine',.13*r/4,root*r*.08,f.frequency)}
+  }else if(n===2){ // 밀려오는 물결
+    const a=am(.5,dest),f=filter('lowpass',700,1,a);hiss(f);lfo('sine',.22,.45,a.gain);lfo('sine',.22,500,f.frequency);
+  }else if(n===3){ // 떨리는 오르간
+    const a=am(.14,dest),f=filter('lowpass',1500,1,a);for(const r of [1,1.5,2])osc('square',root*r,f);lfo('sine',6,.1,a.gain);
+  }else if(n===4){ // 반짝이는 유리
+    for(const [k,r] of [4,5.04,6,8].entries()){const a=am(.08,dest);osc('sine',root*r,a);lfo('sine',.7+.53*k,.08,a.gain)}
+  }else if(n===5){ // 낮게 긁는 현
+    const a=am(.3,dest),f=filter('lowpass',500,9,a);for(const r of [.5,.503])osc('sawtooth',root*r,f);lfo('sine',.18,350,f.frequency);
+  }else{ // 톡톡 뛰는 나무 소리
+    const a=am(.3,dest);osc('triangle',root*2,a);osc('triangle',root*3,a);lfo('square',3,.3,a.gain);
+  }
+  return nodes;
+}
+// 타일마다 하나씩 흐르는 배경음. 가중치를 따라 몇 초에 걸쳐 커지고 작아진다.
 function tiles(now){
   for(const k in weights){
-    if(pads.has(k)||weights[k]<.05)continue;
-    const m=makeMotif(k),g=ctx.createGain(),f=ctx.createBiquadFilter(),l=ctx.createOscillator(),lg=ctx.createGain(),am=ctx.createGain();
-    g.gain.value=0;f.type='lowpass';f.frequency.value=m.tone;am.gain.value=.7;
-    l.frequency.value=m.pulse;lg.gain.value=.3;l.connect(lg).connect(am.gain);l.start();
-    const os=[m.root,m.root*m.chord,m.root*2.003].map(hz=>{const o=ctx.createOscillator();o.type=m.type==='sine'?'sine':m.wave;o.frequency.value=hz;o.connect(f);o.start();return o});
-    f.connect(am).connect(g).connect(bus.p.dry);g.connect(bus.p.wet);
-    pads.set(k,{g,os:[...os,l],idle:0});
+    if(pads.has(k)||weights[k]<.03)continue;
+    const g=ctx.createGain();g.gain.value=0;g.connect(bus.p.dry);g.connect(bus.p.wet);
+    const [row,col]=k.slice(1).split(':').map(Number);
+    pads.set(k,{g,os:texture(((col+2*row)%7+7)%7,makeMotif(k).root,g),idle:0});
   }
   for(const [k,q] of pads){
     const w=weights[k]||0;
-    q.g.gain.setTargetAtTime(.07*w,ctx.currentTime,2.5);
-    q.idle=w<.05?q.idle||now:0;
-    if(q.idle&&now-q.idle>12){q.os.forEach(o=>o.stop());q.g.disconnect();pads.delete(k)}
+    q.g.gain.setTargetAtTime(.3*w,ctx.currentTime,2);
+    q.idle=w<.03?q.idle||now:0;
+    if(q.idle&&now-q.idle>10){q.os.forEach(o=>o.stop());q.g.disconnect();pads.delete(k)}
   }
 }
 // ── 고도 층. 지하 / 지상 / 산 / 빌딩. 모두 추정이다.
@@ -382,9 +406,9 @@ function tick(){
   roll+=(Math.max(clamp((shake-.05)/.3),movingAt&&now-movingAt<30?1:0)-roll)*(1-Math.exp(-dt/3));
   if(roll>.45)rolled=true;else if(roll<.25)rolled=false;
   const rolling=roll;
-  set(padGain.gain,riding?0:.22+.45*move);
+  set(padGain.gain,riding?0:.08+.2*move);
   set(padTone.frequency,350+700*move+2200*pace);
-  set(rideGain.gain,riding?.35+.4*rolling:0);
+  set(rideGain.gain,riding?.2+.25*rolling:0);
   set(rideTone.frequency,160+420*rolling);
   const chance=perSec=>Math.random()<perSec*dt;
   if(riding){
@@ -423,7 +447,7 @@ $('go').onclick=async()=>{
     build();ctx.resume();
     engine.reset();samples=[];lastData=0;lost=false;move=pace=shake=roll=0;rolled=false;wasState='';cell='';weights={};pads=new Map();where=alt=null;altBase=[];level='지상';levelCand='';levelFor=0;hits=fixAt=speed=fast=walkFor=movingAt=logged=0;trail=[];altOkAt=clock();gpsAt=0;farPos=good=jump=motif=null;began=prev=clock();
     addEventListener('devicemotion',motion);
-    timer=setInterval(tick,100);$('go').textContent='멈추기';note('버전 12-24 저녁 5');
+    timer=setInterval(tick,100);$('go').textContent='멈추기';note('버전 12-24 저녁 6');
     wake();
     watch=navigator.geolocation?.watchPosition(position,e=>{note('위치를 못 받음: '+e.message);$('place').textContent='위치를 받지 못했습니다.'},{enableHighAccuracy:true,maximumAge:0});
     const p=await window.claude?.use?.('permissions');
