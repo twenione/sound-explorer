@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><title>움직임 소리 시험</title>
+<meta name="claude:search" content="걷기, 뛰기, 멈춤, 탈것 이동에 따라 계속 흐르는 소리가 달라지는 시험 페이지. 시작 버튼, 탈것 전환 버튼, 끊김 기록이 있다.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:light dark}
+body{margin:0 auto;max-width:480px;padding:20px;font:17px/1.6 system-ui,sans-serif}
+h1{font-size:24px;margin:0 0 12px}
+button{width:100%;min-height:64px;margin:0 0 10px;font:700 19px system-ui;border-radius:14px;border:2px solid #1f6f5c;background:#1f6f5c;color:#fff}
+#ride{background:transparent;color:inherit}
+#ride[aria-pressed=true]{background:#5a3d8c;border-color:#5a3d8c;color:#fff}
+#state{font-size:24px;font-weight:700;min-height:1.6em;margin:8px 0}
+pre{white-space:pre-wrap;font-size:13px;user-select:all}
+</style></head><body>
+<h1>움직임 소리 시험</h1>
+<p>이어폰을 끼고 시작을 누른 뒤, 화면을 켠 채 움직여 보세요. 지하철이나 버스를 타면 아래 버튼을 켜 주세요.</p>
+<button id="go">시작</button>
+<button id="ride" aria-pressed="false">지하철·버스 타는 중</button>
+<p id="state" aria-live="polite"></p>
+<p id="info"></p>
+<p id="place"></p>
+<p><small>위치와 지나간 곳 기록은 이 폰의 브라우저에만 저장되고 어디로도 보내지 않아요.</small></p>
+<details><summary>끊김 기록 (이상하면 길게 눌러 복사해 주세요)</summary><pre id="log">아직 없음</pre></details>
+<script>
+// 걸음 감지와 다음 걸음 예측. 시간 단위는 모두 초. 화면·소리와 무관해서 Node에서도 시험할 수 있다.
+class StepEngine {
+  constructor() { this.reset(); }
+
+  reset() {
+    this.t = null; this.slow = null; this.a = 0; this.b = 0;
+    this.y1 = 0; this.y2 = 0; this.t1 = 0;
+    this.env = 0;
+    this.buf = [];          // 최근 4초의 [시각, 값]
+    this.steps = [];        // 최근 걸음 시각
+    this.count = 0;
+    this.period = 0;        // 걸음 간격
+    this.phase = null;      // 예측 박자의 기준 시각
+    this.miss = 0;
+    this.corr = 0; this.lag = 0; this.lastCorr = 0;
+  }
+
+  // 가속도(중력 포함) 한 개를 넣는다. 걸음이 확정되면 {time, detected}, 아니면 null.
+  push(t, x, y, z) {
+    const mag = Math.hypot(x, y, z);
+    if (this.t !== null && t <= this.t) return null;
+    if (this.t === null || t - this.t > 0.5) {
+      this.reset(); this.t = t; this.slow = mag; return null;
+    }
+    const dt = t - this.t; this.t = t;
+    const k = tau => 1 - Math.exp(-dt / tau);
+    this.slow += (mag - this.slow) * k(0.8);
+    this.a += (mag - this.slow - this.a) * k(0.03);
+    this.b += (this.a - this.b) * k(0.03);
+    const v = this.b;
+    this.env = Math.max(v, this.env * Math.exp(-dt / 1.5));
+
+    this.buf.push([t, v]);
+    while (this.buf[0][0] < t - 4) this.buf.shift();
+    if (t - this.lastCorr > 0.3) { this.lastCorr = t; this.correlate(); }
+
+    let step = null;
+    const peak = this.y1 > this.y2 && this.y1 >= v;
+    const gap = this.steps.length ? this.t1 - this.steps.at(-1) - 0.03 : 9;
+    const rest = Math.max(0.24, 0.6 * Math.max(this.period, this.corr > 0.3 ? this.lag : 0));
+    if (peak && this.y1 > Math.max(0.6, 0.42 * this.env) && gap > rest) {
+      const time = this.t1 - 0.03;            // 필터가 늦춘 만큼 되돌린다
+      this.addStep(time);
+      step = { time, detected: t };
+    }
+    this.y2 = this.y1; this.y1 = v; this.t1 = t;
+    if (!this.moving(t)) { this.phase = null; this.period = 0; }
+    return step;
+  }
+
+  // 신호가 스스로를 얼마나 되풀이하는지로 걸음 간격을 구한다.
+  correlate() {
+    const n = this.buf.length;
+    this.corr = 0;
+    if (n < 40) return;
+    const t0 = this.buf[0][0], span = this.buf[n - 1][0] - t0, h = 0.02;
+    if (span < 1.6) return;
+    const s = []; let j = 0;
+    for (let q = 0; q <= span; q += h) {
+      while (j < n - 2 && this.buf[j + 1][0] - t0 < q) j++;
+      const [ta, va] = this.buf[j], [tb, vb] = this.buf[j + 1];
+      s.push(va + (vb - va) * Math.min(1, Math.max(0, (q + t0 - ta) / (tb - ta))));
+    }
+    const m = s.reduce((p, c) => p + c, 0) / s.length;
+    const lo = 13, hi = 42, r = [];
+    for (let L = lo; L <= hi; L++) {
+      let ab = 0, aa = 1e-9, bb = 1e-9;
+      for (let i = L; i < s.length; i++) {
+        const p = s[i] - m, q = s[i - L] - m; ab += p * q; aa += p * p; bb += q * q;
+      }
+      r[L] = ab / Math.sqrt(aa * bb);
+    }
+    const tops = [];
+    for (let L = lo + 1; L < hi; L++) if (r[L] > r[L - 1] && r[L] >= r[L + 1]) tops.push(L);
+    if (!tops.length) return;
+    const max = Math.max(...tops.map(L => r[L]));
+    const L = tops.find(q => r[q] > 0.6 * max);
+    const den = r[L - 1] - 2 * r[L] + r[L + 1];
+    this.corr = r[L];
+    this.lag = (L + (den ? 0.5 * (r[L - 1] - r[L + 1]) / den : 0)) * h;
+  }
+
+  addStep(time) {
+    this.count++;
+    this.steps.push(time);
+    if (this.steps.length > 8) this.steps.shift();
+    const g = this.steps.slice(1).map((s, i) => s - this.steps[i]).filter(q => q < 0.95).slice(-4);
+    if (g.length < 2) return;
+    const med = [...g].sort((p, q) => p - q);
+    const mid = (med[(g.length - 1) >> 1] + med[g.length >> 1]) / 2;
+    const known = this.buf.at(-1)[0] - this.buf[0][0] > 2.5;   // 되풀이를 판단할 만큼 모였는지
+    const steady = med.at(-1) - med[0] < 0.25 * mid && (!known || this.corr > 0.2);
+    const agree = this.corr > 0.3 && Math.abs(this.lag - mid) < 0.18 * mid;
+    if (!steady && !(this.corr > 0.3)) return;
+    this.period = agree ? 0.5 * (this.lag + mid) : steady ? mid : this.lag;
+
+    if (this.phase === null) { this.phase = time; this.miss = 0; return; }
+    const beats = Math.round((time - this.phase) / this.period);
+    const err = time - this.phase - beats * this.period;
+    if (Math.abs(err) < 0.28 * this.period) {
+      this.phase += beats * this.period + 0.5 * err; this.miss = 0;
+    } else if (++this.miss > 1) { this.phase = time; this.miss = 0; }
+  }
+
+  moving(t) {
+    return this.steps.length > 2 && t - this.steps.at(-1) < Math.max(0.75, 1.7 * (this.period || 0.5));
+  }
+  spm() { return this.period ? 60 / this.period : 0; }
+
+  // after보다 늦은 첫 예측 걸음
+  next(after) {
+    if (this.phase === null || !this.period) return null;
+    return this.phase + Math.max(1, Math.ceil((after - this.phase) / this.period)) * this.period;
+  }
+}
+
+// 이미 정한 소리와 겹치지 않으면서, 이어폰 지연만큼 미리 보낼 수 있는 다음 소리를 고른다.
+function planNext(engine, now, latency, last) {
+  if (!engine.moving(now)) return null;
+  const from = Math.max(now + latency - 0.02, last === null ? -1e9 : last + 0.6 * engine.period);
+  const target = engine.next(from);
+  if (target === null) return null;
+  return target - latency - now < 0.05 ? target : null;
+}
+
+
+{
+const $=i=>document.getElementById(i);
+const engine=new StepEngine();
+const clamp=v=>Math.min(1,Math.max(0,v));
+const clock=()=>performance.now()/1000;
+let ctx=null,out,verb,noise,pad,padTone,padGain,rideGain,rideTone,timer=null,lock=null;
+let samples=[],lastData=0,began=0,lost=false,move=0,pace=0,shake=0,riding=false,prev=0,roll=0,rolled=false,logs=[],wasState='';
+function note(s){
+  logs.push(new Date().toTimeString().slice(0,8)+' '+s);if(logs.length>40)logs.shift();
+  $('log').textContent=logs.join('\n');
+}
+
+function build(){
+  ctx=new AudioContext({latencyHint:'playback'});
+  const gain=v=>{const g=ctx.createGain();g.gain.value=v;return g};
+  out=gain(.9);
+  const lim=ctx.createDynamicsCompressor();lim.threshold.value=-12;lim.ratio.value=6;
+  out.connect(lim).connect(ctx.destination);
+  const ir=ctx.createBuffer(2,ctx.sampleRate*3,ctx.sampleRate);
+  for(let c=0;c<2;c++){const d=ir.getChannelData(c);for(let i=0;i<d.length;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/d.length,3)}
+  const rev=ctx.createConvolver();rev.buffer=ir;verb=gain(.4);verb.connect(rev).connect(out);
+  noise=ctx.createBuffer(1,ctx.sampleRate*3,ctx.sampleRate);
+  {const d=noise.getChannelData(0);let b=0;for(let i=0;i<d.length;i++){b=(b+.02*(Math.random()*2-1))/1.02;d[i]=b*3.5}}
+  const lfo=(rate,depth,target)=>{const o=ctx.createOscillator(),g=gain(depth);o.frequency.value=rate;o.connect(g).connect(target);o.start()};
+  const layer=(freqs,type,tone,level)=>{
+    const f=ctx.createBiquadFilter();f.type='lowpass';f.frequency.value=tone;
+    const g=gain(0);f.connect(g).connect(out);g.connect(verb);
+    freqs.forEach((hz,i)=>{const o=ctx.createOscillator(),v=gain(level),p=ctx.createStereoPanner();
+      o.type=type;o.frequency.value=hz;p.pan.value=(i%3-1)*.6;lfo(.04+.03*i,level*.6,v.gain);
+      o.connect(v).connect(p).connect(f);o.start()});
+    return [f,g];
+  };
+  // 걷는 세계의 바닥: 맑은 화음
+  [padTone,padGain]=layer([146.8,220,293.7,369.99],'triangle',400,.08);
+  // 탈것의 바닥: 낮은 웅웅거림과 터널 바람
+  [rideTone,rideGain]=layer([55,82.4,110.3,164.2],'sawtooth',220,.09);
+  const wind=ctx.createBufferSource(),wg=gain(.5);wind.buffer=noise;wind.loop=true;wind.connect(wg).connect(rideTone);wind.start();
+  lfo(.11,70,rideTone.frequency);
+  ctx.onstatechange=()=>note('소리 장치: '+ctx.state);
+}
+// 한 번 울리는 음. from에서 to로 미끄러진다.
+function voice(from,to,dur,level,wet,attack=.02,type='sine'){
+  const t=ctx.currentTime+.05,o=ctx.createOscillator(),g=ctx.createGain(),p=ctx.createStereoPanner();
+  o.type=type;o.frequency.setValueAtTime(from,t);o.frequency.exponentialRampToValueAtTime(to,t+dur);
+  g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(level,t+attack);g.gain.exponentialRampToValueAtTime(.0001,t+dur);
+  p.pan.value=Math.random()*1.6-.8;
+  o.connect(g).connect(p);p.connect(out);
+  if(wet){p.connect(verb)}
+  o.start(t);o.stop(t+dur+.05);
+}
+const pick=a=>a[Math.random()*a.length|0];
+const SCALE=[587,659,740,880,988,1175];
+
+// ── 장소의 소리. 약 80m 칸마다 고유한 가락이 있고, 바탕 소리 위에 겹친다.
+let watch=null,cell='',cand='',hits=0,fix=null,speed=0,fixAt=0,fast=0,walkFor=0,motif=null,motifIn=0,cells={};
+try{cells=JSON.parse(localStorage.getItem('cells'))||{}}catch(e){}
+const hash=k=>{let h=2166136261;for(const c of k)h=Math.imul(h^c.charCodeAt(0),16777619);return h>>>0};
+const cellOf=(lat,lon)=>{const y=Math.floor(lat/.00072);return y+':'+Math.floor(lon*Math.cos(y*.00072*Math.PI/180)/.00072)};
+function makeMotif(k){
+  let h=hash(k);const r=n=>{const v=h%n;h=Math.floor(h/n)||hash(k+'+');return v};
+  const root=[196,220,261.6,293.7,329.6][r(5)],type=['sine','triangle'][r(2)],bend=[1,1.02,1.5,.75][r(4)],gap=[.22,.34,.5][r(3)];
+  const notes=Array.from({length:3+r(3)},()=>root*Math.pow(2,[0,2,4,7,9,12,14][r(7)]/12));
+  return {root,type,bend,gap,notes};
+}
+function playMotif(m,fresh,visits){
+  m.notes.forEach((f,i)=>setTimeout(()=>{
+    if(!timer||riding)return;
+    voice(f,f*m.bend,1.4,.13,true,.08,m.type);
+    if(fresh)voice(f*2,f*2*m.bend,1.8,.06,true,.3);          // 처음 온 곳은 반짝임
+    else if(visits>2)voice(m.root/2,m.root/2,1.6,.05,true,.4); // 익숙한 곳은 깊이가 생긴다
+  },i*m.gap*1000));
+}
+function position(p){
+  const {latitude:lat,longitude:lon,accuracy,speed:v}=p.coords,t=clock();
+  if(accuracy>60)return;
+  let sp=v;
+  if(sp===null||sp===undefined){
+    if(fix&&t-fix.t>=2){
+      const dy=(lat-fix.lat)*111320,dx=(lon-fix.lon)*111320*Math.cos(lat*Math.PI/180);
+      sp=Math.hypot(dx,dy)/(t-fix.t);fix={lat,lon,t};
+    }else{if(!fix)fix={lat,lon,t};sp=speed}
+  }
+  speed=sp;fixAt=t;
+  if(sp>8)return;                     // 빠르게 지나가는 곳은 기록하지 않는다
+  const k=cellOf(lat,lon);
+  if(k===cell){hits=0;return}
+  if(k!==cand){cand=k;hits=0}
+  if(++hits<2&&cell)return;           // GPS가 흔들려 칸이 바뀌는 것을 거른다
+  cell=k;const visits=cells[k]=(cells[k]||0)+1;
+  try{localStorage.setItem('cells',JSON.stringify(cells))}catch(e){}
+  motif={...makeMotif(k),fresh:visits===1,visits};motifIn=0;
+  note(visits===1?'새로운 장소':'와 본 장소 ('+visits+'번째)');
+}
+// 위치 속도로 탈것을 알아챈다. 정차 중에는 탈것을 유지하고, 걷는 것이 이어질 때만 내린다.
+function travel(now,dt,spm){
+  const live=fixAt&&now-fixAt<10;
+  fast=live&&speed>6?fast+dt:0;
+  if(!riding&&fast>8)setRide(true,'위치 속도');
+  walkFor=riding&&spm>70&&shake>1&&(!live||speed<2.5)?walkFor+dt:0;
+  if(walkFor>20)setRide(false,'다시 걷기');
+}
+function setRide(v,why){
+  riding=v;fast=walkFor=0;$('ride').setAttribute('aria-pressed',v);
+  if(why)note('탈것 '+(v?'켜짐':'꺼짐')+' ('+why+')');
+}
+function motion(e){
+  const a=e.accelerationIncludingGravity;
+  if(!a||a.x===null)return;
+  const t=clock();
+  if(lost){note('센서 다시 들어옴 ('+(t-lastData).toFixed(1)+'초 끊김)');lost=false}
+  lastData=t;
+  samples.push([t,Math.hypot(a.x,a.y,a.z)]);
+  engine.push(t,a.x,a.y,a.z);
+}
+function tick(){
+  const now=clock(),dt=Math.min(.5,now-prev);prev=now;
+  if(ctx.state!=='running')ctx.resume();
+  while(samples.length&&samples[0][0]<now-2)samples.shift();
+  const silent=now-(lastData||began);
+  if(silent>1.5&&!lost){lost=true;note('센서 끊김'+(document.hidden?' (화면 가려짐)':'')+(document.hasFocus()?'':' (이 화면에 초점 없음)'))}
+  // 끊겨도 4초까지는 직전 상태를 유지한다
+  if(samples.length>10){
+    const m=samples.reduce((s,q)=>s+q[1],0)/samples.length;
+    shake=Math.sqrt(samples.reduce((s,q)=>s+(q[1]-m)**2,0)/samples.length);
+  }else if(silent>4)shake=0;
+  const spm=samples.length?engine.spm():0;
+  const toMove=clamp((shake-.6)/.9);
+  const toPace=toMove*Math.max(clamp((shake-1)/8),spm?clamp((spm-80)/90):0);
+  const ease=(v,to)=>v+(to-v)*(1-Math.exp(-dt/(to>v?2:1.5)));
+  move=ease(move,toMove);pace=ease(pace,toPace);
+  const at=ctx.currentTime,set=(p,v)=>p.setTargetAtTime(v,at,1);
+  // 탈것이 달리는지 서 있는지. 몇 초에 걸쳐 바뀌고 경계에서 깜빡이지 않게 한다.
+  roll+=(clamp((shake-.05)/.3)-roll)*(1-Math.exp(-dt/3));
+  if(roll>.45)rolled=true;else if(roll<.25)rolled=false;
+  const rolling=roll;
+  set(padGain.gain,riding?0:.35+.55*move);
+  set(padTone.frequency,350+700*move+2200*pace);
+  set(rideGain.gain,riding?.35+.4*rolling:0);
+  set(rideTone.frequency,160+420*rolling);
+  const chance=perSec=>Math.random()<perSec*dt;
+  if(riding){
+    // 멀리서 부르는 긴 울음. 서면 잔잔한 종소리.
+    if(chance(.16)){const f=pick([147,196,220,262]);voice(f,f*pick([.75,1.33,1.5]),3.5,.22,true,1.2)}
+    if(!rolled&&chance(.25)){const f=pick(SCALE)/2;voice(f,f,2.5,.1,true,.01)}
+  }else{
+    // 움직일수록 촘촘하고 밝은 물방울. 박자 없이 흩어진다.
+    if(chance(move*(.8+5*pace))){const f=pick(SCALE)*(pace>.6?pick([1,2]):1);voice(f,f*(1.1+.5*pace),.5-.3*pace,.16+.1*pace,true)}
+    if(pace>.45&&chance(2*pace)){const f=pick(SCALE)/2;voice(f,f*1.5,.25,.14,false,.01,'triangle')}
+    // 멈추면 들리는 작은 소리
+    if(move<.2&&chance(.45)){const f=pick([2350,2790,3130]);let i=0;const n=2+Math.random()*3|0;
+      const chirp=()=>{if(timer&&!riding){voice(f,f*1.18,.09,.09,true,.01)}if(++i<n)setTimeout(chirp,130)};chirp()}
+  }
+  travel(now,dt,spm);
+  if(motif&&!riding&&(motifIn-=dt)<=0){
+    playMotif(motif,motif.fresh,motif.visits);motif.fresh=false;
+    motifIn=move>.3?9-4*pace:18;     // 멈춰 있으면 드물게
+  }
+  $('place').textContent=!fixAt?'위치를 기다리는 중':riding?'':motif?(motif.visits===1?'새로운 장소의 소리':'와 본 장소의 소리 ('+motif.visits+'번째)'):'';
+  const s=riding?(!rolled?'탈것: 서 있음':'탈것: 달리는 중'):move<.3?'멈춤':pace<.55?'걷는 중':'빠르게 가는 중';
+  if(s!==wasState){note('상태: '+s);wasState=s}
+  $('state').textContent=s;
+  $('info').textContent=!lastData&&now-began>2?'움직임 센서가 안 잡혀요. Claude 앱이 아닌 Chrome에서 열고 센서를 허용해 주세요.':lost?'센서가 끊겼어요. 소리는 계속 나요. 화면을 한 번 눌러 보세요.':'흔들림 '+shake.toFixed(2)+(spm?' · 분당 '+Math.round(spm)+'걸음':'');
+}
+function stop(){
+  clearInterval(timer);timer=null;removeEventListener('devicemotion',motion);
+  navigator.geolocation?.clearWatch(watch);lock?.release().catch(()=>{});lock=null;ctx.onstatechange=null;ctx.close();ctx=null;
+  $('go').textContent='시작';$('state').textContent=$('info').textContent=$('place').textContent='';
+}
+async function wake(){try{lock=await navigator.wakeLock.request('screen')}catch(e){note('화면 켜짐 유지를 못 함. 폰의 화면 자동 꺼짐 시간을 늘려 주세요.')}}
+$('go').onclick=async()=>{
+  if(timer)return stop();
+  try{
+    build();ctx.resume();
+    engine.reset();samples=[];lastData=0;lost=false;move=pace=shake=roll=0;rolled=false;wasState='';cell=cand='';hits=fixAt=speed=fast=walkFor=0;fix=motif=null;began=prev=clock();
+    addEventListener('devicemotion',motion);
+    timer=setInterval(tick,100);$('go').textContent='멈추기';
+    wake();
+    watch=navigator.geolocation?.watchPosition(position,e=>{note('위치를 못 받음: '+e.message);$('place').textContent='이 화면에서는 위치를 쓸 수 없어요.'},{enableHighAccuracy:true,maximumAge:1000});
+    const p=await window.claude?.use?.('permissions');
+    await p?.request(['motion']);
+  }catch(e){note('시작 실패: '+e.message);$('info').textContent='시작하지 못했어요: '+e.message}
+};
+$('ride').onclick=()=>setRide(!riding);
+document.addEventListener('visibilitychange',()=>{note(document.hidden?'화면 가려짐':'화면 돌아옴');if(timer&&!document.hidden){ctx.resume();wake()}});
+}
+</script></body></html>
