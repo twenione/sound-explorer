@@ -25,7 +25,7 @@ pre{white-space:pre-wrap;font-size:13px;user-select:all}
 <p id="info"></p>
 <p id="place"></p>
 <p><small>위치와 지나간 곳 기록은 이 폰의 브라우저에만 저장되고 어디로도 보내지 않습니다.</small></p>
-<details><summary>끊김 기록 (이상하면 길게 눌러 복사)</summary><pre id="log">아직 없음</pre></details>
+<details><summary>끊김 기록</summary><button id="copy">기록 전체 복사</button><pre id="log">아직 없음</pre></details>
 <script>
 // 걸음 감지와 다음 걸음 예측. 시간 단위는 모두 초. 화면·소리와 무관해서 Node에서도 시험할 수 있다.
 class StepEngine {
@@ -461,7 +461,7 @@ $('go').onclick=async()=>{
     build();ctx.resume();
     engine.reset();samples=[];lastData=0;lost=false;move=pace=shake=roll=0;rolled=false;wasState='';cell='';weights={};pads=new Map();where=alt=null;altBase=[];level='지상';levelCand='';levelFor=0;hits=fixAt=speed=fast=walkFor=movingAt=logged=0;trail=[];altOkAt=clock();gpsAt=0;farPos=good=jump=motif=anchor=null;drift=sharp=0;began=prev=clock();
     addEventListener('devicemotion',motion);
-    timer=setInterval(tick,100);$('go').textContent='멈추기';note('버전 12-24 저녁 8');
+    timer=setInterval(tick,100);$('go').textContent='멈추기';note('버전 12-24 저녁 9');
     wake();
     watch=navigator.geolocation?.watchPosition(position,e=>{note('위치를 못 받음: '+e.message);$('place').textContent='위치를 받지 못했습니다.'},{enableHighAccuracy:true,maximumAge:0});
     const p=await window.claude?.use?.('permissions');
@@ -471,6 +471,11 @@ $('go').onclick=async()=>{
 for(const b of $('layers').children)b.onclick=()=>{
   const k=b.dataset.l;on[k]=!on[k];b.setAttribute('aria-pressed',on[k]);
   if(ctx)for(const g of [bus[k].dry,bus[k].wet])g.gain.setTargetAtTime(on[k]?1:0,ctx.currentTime,.1);
+};
+$('copy').onclick=async()=>{
+  try{await navigator.clipboard.writeText(logs.join('\n'));$('copy').textContent='복사됨 ('+logs.length+'줄)'}
+  catch(e){getSelection().selectAllChildren($('log'));$('copy').textContent='복사 실패. 선택된 글을 복사해 주세요'}
+  setTimeout(()=>$('copy').textContent='기록 전체 복사',3000);
 };
 $('ride').onclick=()=>setRide(!riding);
 document.addEventListener('visibilitychange',()=>{note(document.hidden?'화면 가려짐':'화면 돌아옴');if(timer&&!document.hidden){ctx.resume();wake()}});
