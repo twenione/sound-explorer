@@ -202,7 +202,7 @@ const pick=a=>a[Math.random()*a.length|0];
 const SCALE=[587,659,740,880,988,1175];
 
 // ── 장소의 소리. 약 80m 칸마다 고유한 가락이 있고, 바탕 소리 위에 겹친다.
-let watch=null,cell='',cand='',hits=0,trail=[],farPos=null,movingAt=0,logged=0,speed=0,fixAt=0,fast=0,walkFor=0,motif=null,motifIn=0,cells={};
+let watch=null,cell='',cand='',hits=0,trail=[],farPos=null,good=null,jump=null,movingAt=0,logged=0,speed=0,fixAt=0,fast=0,walkFor=0,motif=null,motifIn=0,cells={};
 try{cells=JSON.parse(localStorage.getItem('cells'))||{}}catch(e){}
 const hash=k=>{let h=2166136261;for(const c of k)h=Math.imul(h^c.charCodeAt(0),16777619);return h>>>0};
 const cellOf=(lat,lon)=>{const y=Math.floor(lat/.00072);return y+':'+Math.floor(lon*Math.cos(y*.00072*Math.PI/180)/.00072)};
@@ -242,7 +242,20 @@ function position(p){
     movingAt=t;
   }
   const gap=fixAt?t-fixAt:0;
-  speed=own?v:0;fixAt=t;          // 추정 속도는 위의 두 번 확인 규칙에만 쓴다if(own&&v>4)movingAt=t;
+  // 지하에서 위치가 끊겼다가 먼 곳에서 다시 정확히 잡히는 경우. 마지막 정확한 위치에서
+  // 500m 넘게, 시속 20km 이상으로 옮겨졌고 새 위치가 연달아 확인되면 그동안 타고 온 것으로 본다.
+  if(accuracy<=50){
+    const d=good?Math.hypot((lat-good.lat)*111320,(lon-good.lon)*111320*Math.cos(lat*Math.PI/180)):0;
+    if(d>500&&t-good.t<900&&(jump||(d/(t-good.t)>6&&d/(t-good.t)<90))){
+      if(!jump)jump={hits:0,t};
+      else if(t-jump.t>=3&&++jump.hits>=2){
+        if(!riding)setRide(true,'위치 건너뜀 '+(d/1000).toFixed(1)+'km');
+        movingAt=t;good={lat,lon,t};jump=null;
+      }
+    }else{good={lat,lon,t};jump=null}
+  }
+  speed=own?v:0;fixAt=t;          // 추정 속도는 위의 확인 규칙에만 쓴다
+  if(own&&v>4)movingAt=t;
   if(t-logged>=10){
     logged=t;
     note('위치 오차 '+Math.round(accuracy)+'m, 간격 '+gap.toFixed(0)+'초, 속도 '+(own?'폰 '+Math.round(v*3.6):'추정 '+Math.round(far*3.6))+'km/h');
@@ -298,7 +311,8 @@ function tick(){
   move=ease(move,toMove);pace=ease(pace,toPace);
   const at=ctx.currentTime,set=(p,v)=>p.setTargetAtTime(v,at,1);
   // 탈것이 달리는지 서 있는지. 몇 초에 걸쳐 바뀌고 경계에서 깜빡이지 않게 한다.
-  roll+=(clamp((shake-.05)/.3)-roll)*(1-Math.exp(-dt/3));
+  // 센서가 끊겨도 위치가 최근에 움직였으면 달리는 중으로 본다
+  roll+=(Math.max(clamp((shake-.05)/.3),movingAt&&now-movingAt<30?1:0)-roll)*(1-Math.exp(-dt/3));
   if(roll>.45)rolled=true;else if(roll<.25)rolled=false;
   const rolling=roll;
   set(padGain.gain,riding?0:.35+.55*move);
@@ -339,7 +353,7 @@ $('go').onclick=async()=>{
   if(timer)return stop();
   try{
     build();ctx.resume();
-    engine.reset();samples=[];lastData=0;lost=false;move=pace=shake=roll=0;rolled=false;wasState='';cell=cand='';hits=fixAt=speed=fast=walkFor=movingAt=logged=0;trail=[];farPos=motif=null;began=prev=clock();
+    engine.reset();samples=[];lastData=0;lost=false;move=pace=shake=roll=0;rolled=false;wasState='';cell=cand='';hits=fixAt=speed=fast=walkFor=movingAt=logged=0;trail=[];farPos=good=jump=motif=null;began=prev=clock();
     addEventListener('devicemotion',motion);
     timer=setInterval(tick,100);$('go').textContent='멈추기';
     wake();
