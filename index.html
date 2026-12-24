@@ -209,7 +209,7 @@ const pick=a=>a[Math.random()*a.length|0];
 const SCALE=[587,659,740,880,988,1175];
 
 // ── 위치 층. 약 150m 지역 타일마다 고유한 화음과 가락이 있고, 타일 사이를 걸으면 서서히 섞인다.
-let watch=null,cell='',weights={},pads=new Map(),where=null,alt=null,altBase=[],level='지상',levelCand='',levelFor=0,levelGain={},trail=[],farPos=null,good=null,jump=null,movingAt=0,logged=0,speed=0,fixAt=0,fast=0,walkFor=0,motif=null,motifIn=0,cells={};
+let watch=null,cell='',weights={},pads=new Map(),where=null,alt=null,altBase=[],level='지상',levelCand='',levelFor=0,levelGain={},trail=[],altOkAt=0,farPos=null,good=null,jump=null,movingAt=0,logged=0,speed=0,fixAt=0,fast=0,walkFor=0,motif=null,motifIn=0,cells={};
 try{cells=JSON.parse(localStorage.getItem('cells'))||{}}catch(e){}
 const hash=k=>{let h=2166136261;for(const c of k)h=Math.imul(h^c.charCodeAt(0),16777619);return h>>>0};
 function makeMotif(k){
@@ -250,11 +250,12 @@ function position(p){
   }
   const gap=fixAt?t-fixAt:0;
   // 지하에서 위치가 끊겼다가 먼 곳에서 다시 정확히 잡히는 경우. 마지막 정확한 위치에서
-  // 500m 넘게, 시속 20km 이상으로 옮겨졌고 새 위치가 연달아 확인되면 그동안 타고 온 것으로 본다.
+  // 400m 넘게, 걸어서는 안 되는 속도로 옮겨졌고 새 위치가 연달아 확인되면 그동안 타고 온 것으로 본다.
+  // 지하에서는 위치가 역에 닿을 때 한꺼번에 바뀌므로 속도의 상한은 두지 않는다.
   if(accuracy<=50){
     const d=good?Math.hypot((lat-good.lat)*111320,(lon-good.lon)*111320*Math.cos(lat*Math.PI/180)):0;
-    if(d>500&&t-good.t<900&&(jump||(d/(t-good.t)>6&&d/(t-good.t)<90))){
-      if(!jump)jump={hits:0,t};
+    if(d>400&&t-good.t<900&&(jump||d/(t-good.t)>5)){
+      if(!jump){jump={hits:0,t};note('위치 건너뜀 '+Math.round(d)+'m, '+Math.round(t-good.t)+'초')}
       else if(t-jump.t>=3&&++jump.hits>=2){
         if(!riding)setRide(true,'위치 건너뜀 '+(d/1000).toFixed(1)+'km');
         movingAt=t;good={lat,lon,t};jump=null;
@@ -270,7 +271,9 @@ function position(p){
   // 고도: 브라우저 값은 해수면이 아니라 타원체 기준이라 국내에서는 대략 25m 크게 나온다
   const {altitude,altitudeAccuracy}=p.coords;
   alt=typeof altitude==='number'&&(altitudeAccuracy??99)<=30?{h:altitude-25,t,lat,lon}:null;
-  if(logged===t)note(alt?'고도 약 '+Math.round(alt.h)+'m (오차 '+Math.round(altitudeAccuracy)+'m)':'고도 값 없음'+(typeof altitude==='number'?' (오차 큼)':''));
+  if(alt)altOkAt=t;
+  // 탈것 판별을 다듬기 위해 흔들림 크기도 남긴다
+  if(logged===t)note((alt?'고도 약 '+Math.round(alt.h)+'m':'고도 없음')+' (고도 오차 '+(typeof altitudeAccuracy==='number'?Math.round(altitudeAccuracy)+'m':'값 없음')+'), 흔들림 '+(samples.length>10?shake.toFixed(2):'센서 끊김'));
   where={accuracy,t};
   if(accuracy>200)return;            // 흐린 위치에서는 직전 타일 소리를 이어 간다
   // 가까운 타일 네 개를 거리에 따라 섞는다
@@ -307,7 +310,8 @@ function tiles(now){
 function guessLevel(now){
   if(!where)return '지상';
   if(where.accuracy>=300||now-where.t>30)return '지하';   // 위치가 흐리거나 끊기면 지하나 깊은 실내로 본다
-  if(!alt||now-alt.t>30)return riding&&level==='지하'?'지하':'지상';
+  // 지하와 실내에서는 위치가 정확해 보여도 고도 오차가 크다. 45초 넘게 쓸 만한 고도가 없으면 지하로 본다.
+  if(!alt||now-alt.t>30)return now-altOkAt>45?'지하':level;
   if(alt.h>200)return '산';
   // 거의 제자리(60m 안)에서 높이만 15m 넘게 오르면 빌딩
   altBase=altBase.filter(q=>now-q.t<300);
@@ -393,7 +397,7 @@ function tick(){
     playMotif(motif,motif.fresh,motif.visits);motif.fresh=false;
     motifIn=riding?14:move>.3?11-4*pace:20;     // 멈춰 있으면 드물게
   }
-  $('place').textContent='고도: '+level+' (추정) · 위치: '+(!where?'기다리는 중':motif?(where.accuracy>200?'직전 지역 유지':motif.visits===1?'새로운 지역':'와 본 지역 '+motif.visits+'번째'):'기다리는 중');
+  $('place').textContent='고도: '+(level==='지하'?'지하·실내':level)+' (추정) · 위치: '+(!where?'기다리는 중':motif?(where.accuracy>200?'직전 지역 유지':motif.visits===1?'새로운 지역':'와 본 지역 '+motif.visits+'번째'):'기다리는 중');
   const s=riding?(!rolled?'탈것: 서 있음':'탈것: 달리는 중'):move<.3?'멈춤':pace<.55?'걷기':'달리기';
   if(s!==wasState){note('상태: '+s);wasState=s}
   $('state').textContent='움직임: '+(riding?'타기'+(rolled?' (이동)':' (정차)'):s);
@@ -409,9 +413,9 @@ $('go').onclick=async()=>{
   if(timer)return stop();
   try{
     build();ctx.resume();
-    engine.reset();samples=[];lastData=0;lost=false;move=pace=shake=roll=0;rolled=false;wasState='';cell='';weights={};pads=new Map();where=alt=null;altBase=[];level='지상';levelCand='';levelFor=0;hits=fixAt=speed=fast=walkFor=movingAt=logged=0;trail=[];farPos=good=jump=motif=null;began=prev=clock();
+    engine.reset();samples=[];lastData=0;lost=false;move=pace=shake=roll=0;rolled=false;wasState='';cell='';weights={};pads=new Map();where=alt=null;altBase=[];level='지상';levelCand='';levelFor=0;hits=fixAt=speed=fast=walkFor=movingAt=logged=0;trail=[];altOkAt=clock();farPos=good=jump=motif=null;began=prev=clock();
     addEventListener('devicemotion',motion);
-    timer=setInterval(tick,100);$('go').textContent='멈추기';
+    timer=setInterval(tick,100);$('go').textContent='멈추기';note('버전 12-24 저녁 3');
     wake();
     watch=navigator.geolocation?.watchPosition(position,e=>{note('위치를 못 받음: '+e.message);$('place').textContent='위치를 받지 못했습니다.'},{enableHighAccuracy:true,maximumAge:0});
     const p=await window.claude?.use?.('permissions');
