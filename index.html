@@ -186,6 +186,13 @@ function build(){
   [rideTone,rideGain]=layer([55,82.4,110.3,164.2],'sawtooth',220,.09);
   const wind=ctx.createBufferSource(),wg=gain(.5);wind.buffer=noise;wind.loop=true;wind.connect(wg).connect(rideTone);wind.start();
   lfo(.11,70,rideTone.frequency);
+  // 고도마다 다른 공기 소리
+  const air=(name,type,hz,q,vol)=>{const n=ctx.createBufferSource(),f=ctx.createBiquadFilter(),v=gain(vol),g=gain(0);n.buffer=noise;n.loop=true;f.type=type;f.frequency.value=hz;f.Q.value=q;lfo(.07,hz*.25,f.frequency);n.connect(f).connect(v).connect(g).connect(out);n.start();levelGain[name]=g};
+  air('지상','bandpass',500,.6,.25);
+  air('지하','lowpass',130,8,.5);
+  air('산','bandpass',1800,3,.55);
+  air('빌딩','bandpass',240,12,.9);
+  {const o=ctx.createOscillator(),v=gain(.02);o.frequency.value=880;lfo(3,.015,v.gain);o.connect(v).connect(levelGain['빌딩']);o.start()}
   ctx.onstatechange=()=>note('소리 장치: '+ctx.state);
 }
 // 한 번 울리는 음. from에서 to로 미끄러진다.
@@ -201,20 +208,20 @@ function voice(from,to,dur,level,wet,attack=.02,type='sine'){
 const pick=a=>a[Math.random()*a.length|0];
 const SCALE=[587,659,740,880,988,1175];
 
-// ── 장소의 소리. 약 80m 칸마다 고유한 가락이 있고, 바탕 소리 위에 겹친다.
-let watch=null,cell='',cand='',hits=0,trail=[],farPos=null,good=null,jump=null,movingAt=0,logged=0,speed=0,fixAt=0,fast=0,walkFor=0,motif=null,motifIn=0,cells={};
+// ── 위치 층. 약 150m 지역 타일마다 고유한 화음과 가락이 있고, 타일 사이를 걸으면 서서히 섞인다.
+let watch=null,cell='',weights={},pads=new Map(),where=null,alt=null,altBase=[],level='지상',levelCand='',levelFor=0,levelGain={},trail=[],farPos=null,good=null,jump=null,movingAt=0,logged=0,speed=0,fixAt=0,fast=0,walkFor=0,motif=null,motifIn=0,cells={};
 try{cells=JSON.parse(localStorage.getItem('cells'))||{}}catch(e){}
 const hash=k=>{let h=2166136261;for(const c of k)h=Math.imul(h^c.charCodeAt(0),16777619);return h>>>0};
-const cellOf=(lat,lon)=>{const y=Math.floor(lat/.00072);return y+':'+Math.floor(lon*Math.cos(y*.00072*Math.PI/180)/.00072)};
 function makeMotif(k){
   let h=hash(k);const r=n=>{const v=h%n;h=Math.floor(h/n)||hash(k+'+');return v};
   const root=[196,220,261.6,293.7,329.6][r(5)],type=['sine','triangle'][r(2)],bend=[1,1.02,1.5,.75][r(4)],gap=[.22,.34,.5][r(3)];
   const notes=Array.from({length:3+r(3)},()=>root*Math.pow(2,[0,2,4,7,9,12,14][r(7)]/12));
-  return {root,type,bend,gap,notes};
+  const chord=[1.5,1.335,1.26,1.2][r(4)],wave=['triangle','sawtooth'][r(2)],tone=[500,800,1300,2000][r(4)],pulse=[.15,.4,.9,1.8][r(4)];
+  return {root,type,bend,gap,notes,chord,wave,tone,pulse};
 }
 function playMotif(m,fresh,visits){
   m.notes.forEach((f,i)=>setTimeout(()=>{
-    if(!timer||riding)return;
+    if(!timer)return;
     voice(f,f*m.bend,1.4,.13,true,.08,m.type);
     if(fresh)voice(f*2,f*2*m.bend,1.8,.06,true,.3);          // 처음 온 곳은 반짝임
     else if(visits>2)voice(m.root/2,m.root/2,1.6,.05,true,.4); // 익숙한 곳은 깊이가 생긴다
@@ -260,16 +267,64 @@ function position(p){
     logged=t;
     note('위치 오차 '+Math.round(accuracy)+'m, 간격 '+gap.toFixed(0)+'초, 속도 '+(own?'폰 '+Math.round(v*3.6):'추정 '+Math.round(far*3.6))+'km/h');
   }
-  if(accuracy>60||riding)return;
-  if(Math.max(speed,far)>8)return;                     // 빠르게 지나가는 곳은 기록하지 않는다
-  const k=cellOf(lat,lon);
-  if(k===cell){hits=0;return}
-  if(k!==cand){cand=k;hits=0}
-  if(++hits<2&&cell)return;           // GPS가 흔들려 칸이 바뀌는 것을 거른다
+  // 고도: 브라우저 값은 해수면이 아니라 타원체 기준이라 국내에서는 대략 25m 크게 나온다
+  const {altitude,altitudeAccuracy}=p.coords;
+  alt=typeof altitude==='number'&&(altitudeAccuracy??99)<=30?{h:altitude-25,t,lat,lon}:null;
+  if(logged===t)note(alt?'고도 약 '+Math.round(alt.h)+'m (오차 '+Math.round(altitudeAccuracy)+'m)':'고도 값 없음'+(typeof altitude==='number'?' (오차 큼)':''));
+  where={accuracy,t};
+  if(accuracy>200)return;            // 흐린 위치에서는 직전 타일 소리를 이어 간다
+  // 가까운 타일 네 개를 거리에 따라 섞는다
+  const x=lon*111320*Math.cos(Math.round(lat)*Math.PI/180)/150-.5,y=lat*111320/150-.5;
+  const i=Math.floor(x),j=Math.floor(y),fx=x-i,fy=y-j;
+  weights={};
+  [[0,0,(1-fx)*(1-fy)],[1,0,fx*(1-fy)],[0,1,(1-fx)*fy],[1,1,fx*fy]].forEach(([a,b,w])=>weights['t'+(j+b)+':'+(i+a)]=w);
+  const k='t'+Math.floor(y+.5)+':'+Math.floor(x+.5);
+  if(k===cell)return;
   cell=k;const visits=cells[k]=(cells[k]||0)+1;
   try{localStorage.setItem('cells',JSON.stringify(cells))}catch(e){}
   motif={...makeMotif(k),fresh:visits===1,visits};motifIn=0;
-  note(visits===1?'새로운 장소':'와 본 장소 ('+visits+'번째)');
+  note(visits===1?'새로운 지역':'와 본 지역 ('+visits+'번째)');
+}
+// 타일마다 하나씩 흐르는 화음. 가중치를 따라 몇 초에 걸쳐 커지고 작아진다.
+function tiles(now){
+  for(const k in weights){
+    if(pads.has(k)||weights[k]<.05)continue;
+    const m=makeMotif(k),g=ctx.createGain(),f=ctx.createBiquadFilter(),l=ctx.createOscillator(),lg=ctx.createGain(),am=ctx.createGain();
+    g.gain.value=0;f.type='lowpass';f.frequency.value=m.tone;am.gain.value=.7;
+    l.frequency.value=m.pulse;lg.gain.value=.3;l.connect(lg).connect(am.gain);l.start();
+    const os=[m.root,m.root*m.chord,m.root*2.003].map(hz=>{const o=ctx.createOscillator();o.type=m.type==='sine'?'sine':m.wave;o.frequency.value=hz;o.connect(f);o.start();return o});
+    f.connect(am).connect(g).connect(out);g.connect(verb);
+    pads.set(k,{g,os:[...os,l],idle:0});
+  }
+  for(const [k,q] of pads){
+    const w=weights[k]||0;
+    q.g.gain.setTargetAtTime(.07*w,ctx.currentTime,2.5);
+    q.idle=w<.05?q.idle||now:0;
+    if(q.idle&&now-q.idle>12){q.os.forEach(o=>o.stop());q.g.disconnect();pads.delete(k)}
+  }
+}
+// ── 고도 층. 지하 / 지상 / 산 / 빌딩. 모두 추정이다.
+function guessLevel(now){
+  if(!where)return '지상';
+  if(where.accuracy>=300||now-where.t>30)return '지하';   // 위치가 흐리거나 끊기면 지하나 깊은 실내로 본다
+  if(!alt||now-alt.t>30)return riding&&level==='지하'?'지하':'지상';
+  if(alt.h>200)return '산';
+  // 거의 제자리(60m 안)에서 높이만 15m 넘게 오르면 빌딩
+  altBase=altBase.filter(q=>now-q.t<300);
+  if(!altBase.length||alt.t>altBase.at(-1).t+5)altBase.push({...alt});
+  const near=altBase.filter(q=>Math.hypot((q.lat-alt.lat)*111320,(q.lon-alt.lon)*88000)<60);
+  if(!riding&&near.length&&alt.h-Math.min(...near.map(q=>q.h))>(level==='빌딩'?8:15))return '빌딩';
+  return '지상';
+}
+function height(now,dt){
+  const g=guessLevel(now);
+  if(g!==levelCand){levelCand=g;levelFor=0}else levelFor+=dt;
+  if(g!==level&&levelFor>8){level=g;note('고도: '+g+' (추정)')}
+  for(const k in levelGain)levelGain[k].gain.setTargetAtTime(k===level?1:0,ctx.currentTime,2);
+  const chance=perSec=>Math.random()<perSec*dt;
+  if(level==='지하'&&chance(.5)){const f=pick([392,466,523]);voice(f*2,f*.6,.18,.16,true,.005)}            // 굴속 물방울
+  if(level==='산'&&chance(.14)){const f=pick([196,220,294]);voice(f,f,2.8,.14,true,.6,'triangle');setTimeout(()=>timer&&voice(f*1.5,f*1.5,2.4,.07,true,.6,'triangle'),900)} // 멀리 뿔피리
+  if(level==='빌딩'&&chance(.18)){voice(1318,1318,1.2,.08,true,.005);setTimeout(()=>timer&&voice(1046,1046,1.6,.08,true,.005),260)}  // 승강기 종
 }
 // 위치 속도로 탈것을 알아챈다. 정차 중에는 탈것을 유지하고, 걷는 것이 이어질 때만 내린다.
 function travel(now,dt,spm){
@@ -315,7 +370,7 @@ function tick(){
   roll+=(Math.max(clamp((shake-.05)/.3),movingAt&&now-movingAt<30?1:0)-roll)*(1-Math.exp(-dt/3));
   if(roll>.45)rolled=true;else if(roll<.25)rolled=false;
   const rolling=roll;
-  set(padGain.gain,riding?0:.35+.55*move);
+  set(padGain.gain,riding?0:.22+.45*move);
   set(padTone.frequency,350+700*move+2200*pace);
   set(rideGain.gain,riding?.35+.4*rolling:0);
   set(rideTone.frequency,160+420*rolling);
@@ -333,14 +388,15 @@ function tick(){
       const chirp=()=>{if(timer&&!riding){voice(f,f*1.18,.09,.09,true,.01)}if(++i<n)setTimeout(chirp,130)};chirp()}
   }
   travel(now,dt,spm);
-  if(motif&&!riding&&(motifIn-=dt)<=0){
+  tiles(now);height(now,dt);
+  if(motif&&(motifIn-=dt)<=0){
     playMotif(motif,motif.fresh,motif.visits);motif.fresh=false;
-    motifIn=move>.3?9-4*pace:18;     // 멈춰 있으면 드물게
+    motifIn=riding?14:move>.3?11-4*pace:20;     // 멈춰 있으면 드물게
   }
-  $('place').textContent=!fixAt?'위치를 기다리는 중':riding?'':motif?(motif.visits===1?'새로운 장소의 소리':'와 본 장소의 소리 ('+motif.visits+'번째)'):'';
-  const s=riding?(!rolled?'탈것: 서 있음':'탈것: 달리는 중'):move<.3?'멈춤':pace<.55?'걷는 중':'빠르게 가는 중';
+  $('place').textContent='고도: '+level+' (추정) · 위치: '+(!where?'기다리는 중':motif?(where.accuracy>200?'직전 지역 유지':motif.visits===1?'새로운 지역':'와 본 지역 '+motif.visits+'번째'):'기다리는 중');
+  const s=riding?(!rolled?'탈것: 서 있음':'탈것: 달리는 중'):move<.3?'멈춤':pace<.55?'걷기':'달리기';
   if(s!==wasState){note('상태: '+s);wasState=s}
-  $('state').textContent=s;
+  $('state').textContent='움직임: '+(riding?'타기'+(rolled?' (이동)':' (정차)'):s);
   $('info').textContent=!lastData&&now-began>2?'움직임 센서가 안 잡힙니다. Chrome에서 열고 센서를 허용해 주세요.':lost?'센서가 끊겼습니다. 소리는 계속 납니다. 화면을 한 번 눌러 주세요.':'흔들림 '+shake.toFixed(2)+(spm?' · 분당 '+Math.round(spm)+'걸음':'');
 }
 function stop(){
@@ -353,7 +409,7 @@ $('go').onclick=async()=>{
   if(timer)return stop();
   try{
     build();ctx.resume();
-    engine.reset();samples=[];lastData=0;lost=false;move=pace=shake=roll=0;rolled=false;wasState='';cell=cand='';hits=fixAt=speed=fast=walkFor=movingAt=logged=0;trail=[];farPos=good=jump=motif=null;began=prev=clock();
+    engine.reset();samples=[];lastData=0;lost=false;move=pace=shake=roll=0;rolled=false;wasState='';cell='';weights={};pads=new Map();where=alt=null;altBase=[];level='지상';levelCand='';levelFor=0;hits=fixAt=speed=fast=walkFor=movingAt=logged=0;trail=[];farPos=good=jump=motif=null;began=prev=clock();
     addEventListener('devicemotion',motion);
     timer=setInterval(tick,100);$('go').textContent='멈추기';
     wake();
