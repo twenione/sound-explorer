@@ -216,7 +216,7 @@ const pick=a=>a[Math.random()*a.length|0];
 const SCALE=[587,659,740,880,988,1175];
 
 // ── 위치 층. 약 150m 지역 타일마다 고유한 화음과 가락이 있고, 타일 사이를 걸으면 서서히 섞인다.
-let watch=null,cell='',weights={},pads=new Map(),where=null,alt=null,altBase=[],level='지상',levelCand='',levelFor=0,levelGain={},trail=[],anchor=null,drift=0,altOkAt=0,gpsAt=0,farPos=null,good=null,jump=null,movingAt=0,logged=0,speed=0,fixAt=0,fast=0,walkFor=0,motif=null,motifIn=0,cells={};
+let watch=null,cell='',weights={},pads=new Map(),where=null,alt=null,altBase=[],level='지상',levelCand='',levelFor=0,levelGain={},trail=[],sharp=0,anchor=null,drift=0,altOkAt=0,gpsAt=0,farPos=null,good=null,jump=null,movingAt=0,logged=0,speed=0,fixAt=0,fast=0,walkFor=0,motif=null,motifIn=0,cells={};
 try{cells=JSON.parse(localStorage.getItem('cells'))||{}}catch(e){}
 const hash=k=>{let h=2166136261;for(const c of k)h=Math.imul(h^c.charCodeAt(0),16777619);return h>>>0};
 function makeMotif(k){
@@ -277,7 +277,9 @@ function position(p){
   // 고도: 브라우저 값은 해수면이 아니라 타원체 기준이라 국내에서는 대략 25m 크게 나온다
   const {altitude,altitudeAccuracy}=p.coords;
   alt=typeof altitude==='number'&&(altitudeAccuracy??99)<=30?{h:altitude-25,t,lat,lon}:null;
-  if(alt)altOkAt=t;
+  // 야외 신호: 쓸 만한 고도, 거친 고도(오차 60m 이하)와 좋은 위치, 또는 오차 10m 이하 위치가 연달아 3번
+  sharp=accuracy<=10?sharp+1:0;
+  if(alt||sharp>=3||(typeof altitude==='number'&&altitudeAccuracy<=60&&accuracy<=30))altOkAt=t;
   // 탈것 판별을 다듬기 위해 흔들림 크기도 남긴다
   if(logged===t)note((alt?'고도 약 '+Math.round(alt.h)+'m':'고도 없음')+' (고도 오차 '+(typeof altitudeAccuracy==='number'?Math.round(altitudeAccuracy)+'m':'값 없음')+'), 흔들림 '+(samples.length>10?shake.toFixed(2):'센서 끊김'));
   where={accuracy,t};
@@ -355,7 +357,7 @@ function guessLevel(now){
   if(where.accuracy>=300||now-where.t>30)return '지하';   // 위치가 흐리거나 끊기면 지하나 깊은 실내로 본다
   // 지하와 실내에서는 위치가 정확해 보여도 고도 오차가 크다. 45초 넘게 쓸 만한 고도가 없으면 지하로 본다.
   // 지상의 버스·열차는 GPS 속도가 들어오므로, 최근 1분 안에 GPS 속도가 있었으면 지하로 보지 않는다.
-  if(!alt||now-alt.t>30)return gpsAt&&now-gpsAt<60?'지상':now-altOkAt>45?'지하':level;
+  if(!alt||now-alt.t>30)return gpsAt&&now-gpsAt<60?'지상':now-altOkAt>45?'지하':'지상';
   if(alt.h>200)return '산';
   // 거의 제자리(60m 안)에서 높이만 15m 넘게 오르면 빌딩
   altBase=altBase.filter(q=>now-q.t<300);
@@ -457,9 +459,9 @@ $('go').onclick=async()=>{
   if(timer)return stop();
   try{
     build();ctx.resume();
-    engine.reset();samples=[];lastData=0;lost=false;move=pace=shake=roll=0;rolled=false;wasState='';cell='';weights={};pads=new Map();where=alt=null;altBase=[];level='지상';levelCand='';levelFor=0;hits=fixAt=speed=fast=walkFor=movingAt=logged=0;trail=[];altOkAt=clock();gpsAt=0;farPos=good=jump=motif=anchor=null;drift=0;began=prev=clock();
+    engine.reset();samples=[];lastData=0;lost=false;move=pace=shake=roll=0;rolled=false;wasState='';cell='';weights={};pads=new Map();where=alt=null;altBase=[];level='지상';levelCand='';levelFor=0;hits=fixAt=speed=fast=walkFor=movingAt=logged=0;trail=[];altOkAt=clock();gpsAt=0;farPos=good=jump=motif=anchor=null;drift=sharp=0;began=prev=clock();
     addEventListener('devicemotion',motion);
-    timer=setInterval(tick,100);$('go').textContent='멈추기';note('버전 12-24 저녁 7');
+    timer=setInterval(tick,100);$('go').textContent='멈추기';note('버전 12-24 저녁 8');
     wake();
     watch=navigator.geolocation?.watchPosition(position,e=>{note('위치를 못 받음: '+e.message);$('place').textContent='위치를 받지 못했습니다.'},{enableHighAccuracy:true,maximumAge:0});
     const p=await window.claude?.use?.('permissions');
