@@ -13,14 +13,14 @@ button{width:100%;min-height:64px;margin:0 0 10px;font:700 19px system-ui;border
 pre{white-space:pre-wrap;font-size:13px;user-select:all}
 </style></head><body>
 <h1>움직임 소리 시험</h1>
-<p>이어폰을 끼고 시작을 누른 뒤, 화면을 켠 채 움직여 보세요. 지하철이나 버스를 타면 아래 버튼을 켜 주세요.</p>
+<p>이어폰을 끼고 시작을 누른 뒤, 화면을 켠 채 움직입니다. 지하철·버스는 자동으로 바뀌고, 안 바뀌면 아래 버튼을 누릅니다.</p>
 <button id="go">시작</button>
 <button id="ride" aria-pressed="false">지하철·버스 타는 중</button>
 <p id="state" aria-live="polite"></p>
 <p id="info"></p>
 <p id="place"></p>
-<p><small>위치와 지나간 곳 기록은 이 폰의 브라우저에만 저장되고 어디로도 보내지 않아요.</small></p>
-<details><summary>끊김 기록 (이상하면 길게 눌러 복사해 주세요)</summary><pre id="log">아직 없음</pre></details>
+<p><small>위치와 지나간 곳 기록은 이 폰의 브라우저에만 저장되고 어디로도 보내지 않습니다.</small></p>
+<details><summary>끊김 기록 (이상하면 길게 눌러 복사)</summary><pre id="log">아직 없음</pre></details>
 <script>
 // 걸음 감지와 다음 걸음 예측. 시간 단위는 모두 초. 화면·소리와 무관해서 Node에서도 시험할 수 있다.
 class StepEngine {
@@ -156,7 +156,7 @@ const clock=()=>performance.now()/1000;
 let ctx=null,out,verb,noise,pad,padTone,padGain,rideGain,rideTone,timer=null,lock=null;
 let samples=[],lastData=0,began=0,lost=false,move=0,pace=0,shake=0,riding=false,prev=0,roll=0,rolled=false,logs=[],wasState='';
 function note(s){
-  logs.push(new Date().toTimeString().slice(0,8)+' '+s);if(logs.length>40)logs.shift();
+  logs.push(new Date().toTimeString().slice(0,8)+' '+s);if(logs.length>300)logs.shift();
   $('log').textContent=logs.join('\n');
 }
 
@@ -202,7 +202,7 @@ const pick=a=>a[Math.random()*a.length|0];
 const SCALE=[587,659,740,880,988,1175];
 
 // ── 장소의 소리. 약 80m 칸마다 고유한 가락이 있고, 바탕 소리 위에 겹친다.
-let watch=null,cell='',cand='',hits=0,fix=null,speed=0,fixAt=0,fast=0,walkFor=0,motif=null,motifIn=0,cells={};
+let watch=null,cell='',cand='',hits=0,trail=[],farPos=null,movingAt=0,logged=0,speed=0,fixAt=0,fast=0,walkFor=0,motif=null,motifIn=0,cells={};
 try{cells=JSON.parse(localStorage.getItem('cells'))||{}}catch(e){}
 const hash=k=>{let h=2166136261;for(const c of k)h=Math.imul(h^c.charCodeAt(0),16777619);return h>>>0};
 const cellOf=(lat,lon)=>{const y=Math.floor(lat/.00072);return y+':'+Math.floor(lon*Math.cos(y*.00072*Math.PI/180)/.00072)};
@@ -222,16 +222,33 @@ function playMotif(m,fresh,visits){
 }
 function position(p){
   const {latitude:lat,longitude:lon,accuracy,speed:v}=p.coords,t=clock();
-  if(accuracy>60)return;
-  let sp=v;
-  if(sp===null||sp===undefined){
-    if(fix&&t-fix.t>=2){
-      const dy=(lat-fix.lat)*111320,dx=(lon-fix.lon)*111320*Math.cos(lat*Math.PI/180);
-      sp=Math.hypot(dx,dy)/(t-fix.t);fix={lat,lon,t};
-    }else{if(!fix)fix={lat,lon,t};sp=speed}
+  const own=typeof v==='number'&&v>=0;
+  // 지하의 와이파이·기지국 위치는 드문드문, 오차가 크게 온다. 10~120초 전 위치와 비교하고 오차만큼 빼서 속도를 낮춰 잡는다.
+  let far=0;
+  trail=trail.filter(q=>t-q.t<=120);
+  if(accuracy<=1500){
+    for(const q of trail){
+      if(t-q.t<10)continue;
+      const d=Math.hypot((lat-q.lat)*111320,(lon-q.lon)*111320*Math.cos(lat*Math.PI/180)),sure=d-Math.max(accuracy,q.accuracy);
+      if(sure>100)far=Math.max(far,sure/(t-q.t));
+    }
+    trail.push({lat,lon,accuracy,t});
   }
-  speed=sp;fixAt=t;
-  if(sp>8)return;                     // 빠르게 지나가는 곳은 기록하지 않는다
+  const running=engine.spm()>130&&shake>3;
+  // 위치가 한 번 튄 것에 속지 않도록, 90초 안에 거기서 150m 넘게 더 가야 탈것으로 본다
+  if(far>5&&far<90&&!running){
+    if(!farPos||t-farPos.t>90)farPos={lat,lon,t};
+    else if(!riding&&Math.hypot((lat-farPos.lat)*111320,(lon-farPos.lon)*111320*Math.cos(lat*Math.PI/180))>150)setRide(true,'이동 거리');
+    movingAt=t;
+  }
+  const gap=fixAt?t-fixAt:0;
+  speed=own?v:0;fixAt=t;          // 추정 속도는 위의 두 번 확인 규칙에만 쓴다if(own&&v>4)movingAt=t;
+  if(t-logged>=10){
+    logged=t;
+    note('위치 오차 '+Math.round(accuracy)+'m, 간격 '+gap.toFixed(0)+'초, 속도 '+(own?'폰 '+Math.round(v*3.6):'추정 '+Math.round(far*3.6))+'km/h');
+  }
+  if(accuracy>60||riding)return;
+  if(Math.max(speed,far)>8)return;                     // 빠르게 지나가는 곳은 기록하지 않는다
   const k=cellOf(lat,lon);
   if(k===cell){hits=0;return}
   if(k!==cand){cand=k;hits=0}
@@ -246,7 +263,8 @@ function travel(now,dt,spm){
   const live=fixAt&&now-fixAt<10;
   fast=live&&speed>6?fast+dt:0;
   if(!riding&&fast>8)setRide(true,'위치 속도');
-  walkFor=riding&&spm>70&&shake>1&&(!live||speed<2.5)?walkFor+dt:0;
+  // 정차 중에는 걸음이 없으니 탈것이 유지된다. 걷기가 20초 이어지고 최근에 빠른 이동이 없어야 내린다.
+  walkFor=riding&&spm>80&&shake>1.2&&(!movingAt||now-movingAt>30)&&(!live||speed<2.5)?walkFor+dt:0;
   if(walkFor>20)setRide(false,'다시 걷기');
 }
 function setRide(v,why){
@@ -309,7 +327,7 @@ function tick(){
   const s=riding?(!rolled?'탈것: 서 있음':'탈것: 달리는 중'):move<.3?'멈춤':pace<.55?'걷는 중':'빠르게 가는 중';
   if(s!==wasState){note('상태: '+s);wasState=s}
   $('state').textContent=s;
-  $('info').textContent=!lastData&&now-began>2?'움직임 센서가 안 잡혀요. Claude 앱이 아닌 Chrome에서 열고 센서를 허용해 주세요.':lost?'센서가 끊겼어요. 소리는 계속 나요. 화면을 한 번 눌러 보세요.':'흔들림 '+shake.toFixed(2)+(spm?' · 분당 '+Math.round(spm)+'걸음':'');
+  $('info').textContent=!lastData&&now-began>2?'움직임 센서가 안 잡힙니다. Chrome에서 열고 센서를 허용해 주세요.':lost?'센서가 끊겼습니다. 소리는 계속 납니다. 화면을 한 번 눌러 주세요.':'흔들림 '+shake.toFixed(2)+(spm?' · 분당 '+Math.round(spm)+'걸음':'');
 }
 function stop(){
   clearInterval(timer);timer=null;removeEventListener('devicemotion',motion);
@@ -321,14 +339,14 @@ $('go').onclick=async()=>{
   if(timer)return stop();
   try{
     build();ctx.resume();
-    engine.reset();samples=[];lastData=0;lost=false;move=pace=shake=roll=0;rolled=false;wasState='';cell=cand='';hits=fixAt=speed=fast=walkFor=0;fix=motif=null;began=prev=clock();
+    engine.reset();samples=[];lastData=0;lost=false;move=pace=shake=roll=0;rolled=false;wasState='';cell=cand='';hits=fixAt=speed=fast=walkFor=movingAt=logged=0;trail=[];farPos=motif=null;began=prev=clock();
     addEventListener('devicemotion',motion);
     timer=setInterval(tick,100);$('go').textContent='멈추기';
     wake();
-    watch=navigator.geolocation?.watchPosition(position,e=>{note('위치를 못 받음: '+e.message);$('place').textContent='이 화면에서는 위치를 쓸 수 없어요.'},{enableHighAccuracy:true,maximumAge:1000});
+    watch=navigator.geolocation?.watchPosition(position,e=>{note('위치를 못 받음: '+e.message);$('place').textContent='위치를 받지 못했습니다.'},{enableHighAccuracy:true,maximumAge:0});
     const p=await window.claude?.use?.('permissions');
     await p?.request(['motion']);
-  }catch(e){note('시작 실패: '+e.message);$('info').textContent='시작하지 못했어요: '+e.message}
+  }catch(e){note('시작 실패: '+e.message);$('info').textContent='시작하지 못했습니다: '+e.message}
 };
 $('ride').onclick=()=>setRide(!riding);
 document.addEventListener('visibilitychange',()=>{note(document.hidden?'화면 가려짐':'화면 돌아옴');if(timer&&!document.hidden){ctx.resume();wake()}});
