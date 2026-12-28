@@ -16,7 +16,7 @@ fieldset select,fieldset input[type=range]{width:100%;margin:0 0 8px}
 .row{display:flex;gap:6px;margin:0 0 8px}.row>*{flex:1}
 table{border-collapse:collapse;width:100%}td{padding:2px 4px}td+td{text-align:right}
 </style></head><body>
-<h1>소리 탐험</h1>
+<h1>소리 탐험 <small>@VERSION@</small></h1>
 <button id="go" class="big">시작</button>
 <button id="ride" class="big" aria-pressed="false">지하철·버스 타는 중</button>
 <button id="preview" class="big" aria-pressed="false">미리 듣기</button>
@@ -39,7 +39,7 @@ table{border-collapse:collapse;width:100%}td{padding:2px 4px}td+td{text-align:ri
 <!--include synth.js-->
 <script>
 {
-const VERSION='APK 0.4';
+const VERSION='APK @VERSION@';
 const $=i=>document.getElementById(i);
 const clock=()=>performance.now()/1000;
 const load=k=>{try{return JSON.parse(localStorage.getItem(k))||{}}catch(e){return{}}};

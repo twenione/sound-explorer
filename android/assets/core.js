@@ -134,6 +134,7 @@ const NAMES={walk:'걷기',run:'달리기',hike:'하이킹',subway:'지하철',c
 class Classifier{
   constructor(t=0){
     this.engine=new StepEngine();this.samples=[];this.lastData=-1e9;this.began=t;this.shake=0;this.tremor=0;this.stepAt=-1e9;this.stepRun=0;this.gapRun=0;this.spm=0;this.under=false;this.sky=0;
+    this.sky2=null;this.walked=0;this.climbs=[];this.footPrev=null;this.offFoot=0;
     this.fixAt=-1e9;this.acc=null;this.gps=0;this.gpsAt=-1e9;this.goodAt=-1e9;this.goodRun=0;this.movedAt=-1e9;
     this.trail=[];this.farPos=null;this.good=null;this.jump=null;this.movingAt=-1e9;this.est=0;this.estAt=-1e9;
     this.riding=false;this.fast=0;this.walkFor=0;this.stillFor=0;this.why='';
@@ -197,6 +198,7 @@ class Classifier{
       const last=this.alts.at(-1);
       const smooth=last&&t-last.t<30?last.h+(h-last.h)*.2:h;
       this.alts.push({h:smooth,t});
+      if(own&&accuracy<=20&&!this.under)this.sky2={h:smooth,t};
     }
     this.sharp=accuracy<=10?this.sharp+1:0;
     this.sky=own&&accuracy<=15?this.sky+1:0;
@@ -210,6 +212,20 @@ class Classifier{
     this.alts=this.alts.filter(q=>t-q.t<=180);
     if(this.alts.length<2)return 0;
     const hs=this.alts.map(q=>q.h);return Math.max(...hs)-Math.min(...hs);
+  }
+  // 하이킹용 높이: 하늘이 보이는 곳에서 걷는 동안의 변화만 더한다. 서 있거나 승강기·에스컬레이터로 옮긴 높이는 뺀다.
+  walkClimb(t,onFoot){
+    const a=this.sky2,p=this.footPrev;
+    if(onFoot&&a&&t-a.t<3){
+      if(p&&a.t-p.t<15)this.walked+=a.h-p.h;
+      this.footPrev=a;
+      this.climbs=this.climbs.filter(q=>t-q.t<=180);
+      if(!this.climbs.length||t-this.climbs.at(-1).t>=1)this.climbs.push({h:this.walked,t});
+    }else if(!onFoot)this.footPrev=null;
+    this.climbs=this.climbs.filter(q=>t-q.t<=180);
+    if(!this.climbs.length)return {rise:0,range:0};
+    const hs=this.climbs.map(q=>q.h),low=Math.min(...hs);
+    return {rise:this.walked-low,range:Math.max(...hs)-low};
   }
   turn(t){
     this.path=this.path.filter(q=>t-q.t<=180);
@@ -270,7 +286,9 @@ class Classifier{
       if(this.stillFor>RULE.leaveStill)this.ride(false,'오래 멈춤');
     }
     this.altitude(t,dt);
-    const climb=this.climb(t);
+    const climb=this.climb(t),up=this.walkClimb(t,onFoot&&!this.riding);
+    this.offFoot=onFoot?0:this.offFoot+dt;
+    if(this.offFoot>5){this.feet='walk';this.feetFor=0}      // 멈췄다 다시 걸으면 걷기부터
     let state,kind=null,stopped=false,speed=0,source='없음',why='';
     if(this.riding){
       state='vehicle';
@@ -306,9 +324,10 @@ class Classifier{
           this.feetFor=want!==this.feet?this.feetFor+dt:0;
           if(this.feetFor>4){this.feet=want;this.feetFor=0}
           kind=this.feet;
-          if(kind==='walk'&&(climb>=RULE.hikeClimb||(this.kind==='hike'&&climb>=RULE.hikeKeep)))kind='hike';
+          // 오르막으로 시작해야 하이킹이고, 그 뒤 내리막은 이어서 하이킹
+          if(kind==='walk'&&(up.rise>=RULE.hikeClimb||(this.kind==='hike'&&up.range>=RULE.hikeKeep)))kind='hike';
           this.kind=kind;
-          why=(lost?'센서 끊김, GPS 이동':'걸음 '+Math.round(spm)+'/분')+(kind==='hike'?', 오르내림 '+Math.round(climb)+'m':'');
+          why=(lost?'센서 끊김, GPS 이동':'걸음 '+Math.round(spm)+'/분')+(kind==='hike'?', 걸어서 오르내림 '+Math.round(up.range)+'m':'');
         }else why='걸음 같은 흔들림, GPS 제자리 '+Math.round(this.lowFor)+'초';
       }else{state='rest';why=lost?'센서 끊김, 이동 없음':'걸음 없음';this.lowFor=0;this.feetFor=0}
     }
@@ -316,7 +335,7 @@ class Classifier{
     if(state!==this.state)this.speed=speed;
     this.state=state;
     this.speed+=(speed-this.speed)*(1-Math.exp(-dt/(speed<this.speed?1:2.5)));
-    return {state,kind,stopped,speed:this.speed,source,why,alt:this.level,climb,shake:this.shake,tremor:this.tremor,spm,
+    return {state,kind,stopped,speed:this.speed,source,why,alt:this.level,climb:kind==='hike'?up.range:climb,shake:this.shake,tremor:this.tremor,spm,
       restFor:state==='rest'?t-this.restSince:0,lost};
   }
 }
