@@ -1,0 +1,345 @@
+// 상태 판정, 지역 타일, 레벨. 화면·소리와 무관해서 Node에서도 시험할 수 있다. 시간은 모두 초, 속도는 km/h.
+(function(){
+class StepEngine {
+  constructor() { this.reset(); }
+
+  reset() {
+    this.t = null; this.slow = null; this.a = 0; this.b = 0;
+    this.y1 = 0; this.y2 = 0; this.t1 = 0;
+    this.env = 0;
+    this.buf = [];          // 최근 4초의 [시각, 값]
+    this.steps = [];        // 최근 걸음 시각
+    this.count = 0;
+    this.period = 0;        // 걸음 간격
+    this.phase = null;      // 예측 박자의 기준 시각
+    this.miss = 0;
+    this.corr = 0; this.lag = 0; this.lastCorr = 0;
+  }
+
+  // 가속도(중력 포함) 한 개를 넣는다. 걸음이 확정되면 {time, detected}, 아니면 null.
+  push(t, x, y, z) {
+    const mag = Math.hypot(x, y, z);
+    if (this.t !== null && t <= this.t) return null;
+    if (this.t === null || t - this.t > 0.5) {
+      this.reset(); this.t = t; this.slow = mag; return null;
+    }
+    const dt = t - this.t; this.t = t;
+    const k = tau => 1 - Math.exp(-dt / tau);
+    this.slow += (mag - this.slow) * k(0.8);
+    this.a += (mag - this.slow - this.a) * k(0.03);
+    this.b += (this.a - this.b) * k(0.03);
+    const v = this.b;
+    this.env = Math.max(v, this.env * Math.exp(-dt / 1.5));
+
+    this.buf.push([t, v]);
+    while (this.buf[0][0] < t - 4) this.buf.shift();
+    if (t - this.lastCorr > 0.3) { this.lastCorr = t; this.correlate(); }
+
+    let step = null;
+    const peak = this.y1 > this.y2 && this.y1 >= v;
+    const gap = this.steps.length ? this.t1 - this.steps.at(-1) - 0.03 : 9;
+    const rest = Math.max(0.24, 0.6 * Math.max(this.period, this.corr > 0.3 ? this.lag : 0));
+    if (peak && this.y1 > Math.max(0.6, 0.42 * this.env) && gap > rest) {
+      const time = this.t1 - 0.03;            // 필터가 늦춘 만큼 되돌린다
+      this.addStep(time);
+      step = { time, detected: t };
+    }
+    this.y2 = this.y1; this.y1 = v; this.t1 = t;
+    if (!this.moving(t)) { this.phase = null; this.period = 0; }
+    return step;
+  }
+
+  // 신호가 스스로를 얼마나 되풀이하는지로 걸음 간격을 구한다.
+  correlate() {
+    const n = this.buf.length;
+    this.corr = 0;
+    if (n < 40) return;
+    const t0 = this.buf[0][0], span = this.buf[n - 1][0] - t0, h = 0.02;
+    if (span < 1.6) return;
+    const s = []; let j = 0;
+    for (let q = 0; q <= span; q += h) {
+      while (j < n - 2 && this.buf[j + 1][0] - t0 < q) j++;
+      const [ta, va] = this.buf[j], [tb, vb] = this.buf[j + 1];
+      s.push(va + (vb - va) * Math.min(1, Math.max(0, (q + t0 - ta) / (tb - ta))));
+    }
+    const m = s.reduce((p, c) => p + c, 0) / s.length;
+    const lo = 13, hi = 42, r = [];
+    for (let L = lo; L <= hi; L++) {
+      let ab = 0, aa = 1e-9, bb = 1e-9;
+      for (let i = L; i < s.length; i++) {
+        const p = s[i] - m, q = s[i - L] - m; ab += p * q; aa += p * p; bb += q * q;
+      }
+      r[L] = ab / Math.sqrt(aa * bb);
+    }
+    const tops = [];
+    for (let L = lo + 1; L < hi; L++) if (r[L] > r[L - 1] && r[L] >= r[L + 1]) tops.push(L);
+    if (!tops.length) return;
+    const max = Math.max(...tops.map(L => r[L]));
+    const L = tops.find(q => r[q] > 0.6 * max);
+    const den = r[L - 1] - 2 * r[L] + r[L + 1];
+    this.corr = r[L];
+    this.lag = (L + (den ? 0.5 * (r[L - 1] - r[L + 1]) / den : 0)) * h;
+  }
+
+  addStep(time) {
+    this.count++;
+    this.steps.push(time);
+    if (this.steps.length > 8) this.steps.shift();
+    const g = this.steps.slice(1).map((s, i) => s - this.steps[i]).filter(q => q < 0.95).slice(-4);
+    if (g.length < 2) return;
+    const med = [...g].sort((p, q) => p - q);
+    const mid = (med[(g.length - 1) >> 1] + med[g.length >> 1]) / 2;
+    const known = this.buf.at(-1)[0] - this.buf[0][0] > 2.5;   // 되풀이를 판단할 만큼 모였는지
+    const steady = med.at(-1) - med[0] < 0.25 * mid && (!known || this.corr > 0.2);
+    const agree = this.corr > 0.3 && Math.abs(this.lag - mid) < 0.18 * mid;
+    if (!steady && !(this.corr > 0.3)) return;
+    this.period = agree ? 0.5 * (this.lag + mid) : steady ? mid : this.lag;
+
+    if (this.phase === null) { this.phase = time; this.miss = 0; return; }
+    const beats = Math.round((time - this.phase) / this.period);
+    const err = time - this.phase - beats * this.period;
+    if (Math.abs(err) < 0.28 * this.period) {
+      this.phase += beats * this.period + 0.5 * err; this.miss = 0;
+    } else if (++this.miss > 1) { this.phase = time; this.miss = 0; }
+  }
+
+  moving(t) {
+    return this.steps.length > 2 && t - this.steps.at(-1) < Math.max(0.75, 1.7 * (this.period || 0.5));
+  }
+  spm() { return this.period ? 60 / this.period : 0; }
+
+  // after보다 늦은 첫 예측 걸음
+  next(after) {
+    if (this.phase === null || !this.period) return null;
+    return this.phase + Math.max(1, Math.ceil((after - this.phase) / this.period)) * this.period;
+  }
+}
+
+// ── 바꾸기 쉬운 값
+const RULE={
+  stepShake:.8, rideSpeed:8, rideFast:21, rideHold:8, leaveWalk:20, leaveStill:600,
+  spotAfter:10, runSpm:140, runSpeed:9, hikeClimb:15, hikeKeep:6,
+  subwayAfter:40, roadAfter:30, roadMove:15, mountainClimb:25, mountainTurn:270, subwaySpeed:35,
+};
+// 레벨은 종류별. 쌓인 시간(초, 가중치 적용)이 LEVELS를 넘을 때마다 한 단계.
+const LEVELS=[0,600,2400,7200];
+const WEIGHT={walk:1,run:1.5,hike:1.5,subway:.5,car:.5,mountain:.5};
+const CLIMB_BONUS=6;              // 하이킹에서 1m 오를 때마다 더해지는 초
+const levelOf=s=>LEVELS.filter(v=>(s||0)>=v).length;
+
+const clamp=(v,a=0,b=1)=>Math.min(b,Math.max(a,v));
+const meters=(a,b)=>Math.hypot((a.lat-b.lat)*111320,(a.lon-b.lon)*111320*Math.cos(a.lat*Math.PI/180));
+const NAMES={walk:'걷기',run:'달리기',hike:'하이킹',subway:'지하철',car:'자동차',mountain:'산악도로',spot:'제자리',rest:'쉼'};
+
+class Classifier{
+  constructor(t=0){
+    this.engine=new StepEngine();this.samples=[];this.lastData=-1e9;this.began=t;this.shake=0;this.stepAt=-1e9;
+    this.fixAt=-1e9;this.acc=null;this.gps=0;this.gpsAt=-1e9;this.goodAt=-1e9;this.goodRun=0;this.movedAt=-1e9;
+    this.trail=[];this.farPos=null;this.good=null;this.jump=null;this.movingAt=-1e9;this.est=0;this.estAt=-1e9;
+    this.riding=false;this.fast=0;this.walkFor=0;this.stillFor=0;this.why='';
+    this.alts=[];this.path=[];this.altFix=null;this.altOkAt=t;this.sharp=0;this.altBase=[];this.level='지상';this.cand='';this.candFor=0;
+    this.roll=0;this.kind=null;this.state='rest';this.restSince=t-60;this.lowFor=0;this.feet='walk';this.feetFor=0;this.prev=t;this.speed=0;
+  }
+  accel(t,x,y,z){
+    this.lastData=t;this.samples.push([t,Math.hypot(x,y,z)]);
+    this.engine.push(t,x,y,z);
+  }
+  fix(t,c){
+    const {latitude:lat,longitude:lon,accuracy,speed:v,altitude,altitudeAccuracy}=c;
+    const own=typeof v==='number'&&v>=0;
+    this.fixAt=t;this.acc=accuracy;
+    if(own&&accuracy<=30){this.gps=v*3.6;this.gpsAt=t;if(v>3)this.movingAt=t}
+    // 지하철 판별용: 속도가 함께 오는 정확한 위치(goodAt)와, 그중 실제로 달리는 것이 이어진 구간(goodRun~movedAt)
+    if(own&&accuracy<=25){
+      this.goodAt=t;
+      if(v*3.6>=RULE.roadMove){if(t-this.movedAt>10)this.goodRun=t;this.movedAt=t}
+    }
+    // 드문 위치에서의 속도 추정. 오차만큼 빼서 낮춰 잡는다.
+    let far=0;this.trail=this.trail.filter(q=>t-q.t<=120);
+    if(accuracy<=1500){
+      for(const q of this.trail){
+        if(t-q.t<10)continue;
+        const sure=meters({lat,lon},q)-Math.max(accuracy,q.accuracy);
+        if(!(own&&accuracy<=30)&&sure>100&&sure/(t-q.t)<90)far=Math.max(far,sure/(t-q.t));
+      }
+      this.trail.push({lat,lon,accuracy,t});
+    }
+    if(far>5&&!(this.engine.spm()>130&&this.shake>3)){
+      if(!this.farPos||t-this.farPos.t>90)this.farPos={lat,lon,t};
+      else if(!this.riding&&meters({lat,lon},this.farPos)>150)this.ride(true,'이동 거리');
+      this.movingAt=t;this.est=far*3.6;this.estAt=t;
+    }
+    // 위치가 한 번에 멀리 건너뛰고 연달아 확인되면 그동안 타고 온 것으로 본다
+    if(accuracy<=50){
+      const d=this.good?meters({lat,lon},this.good):0;
+      if(d>400&&t-this.good.t<900&&(this.jump||d/(t-this.good.t)>5)){
+        if(!this.jump){this.jump={hits:0,t,speed:d/(t-this.good.t)*3.6,d}}
+        else if(t-this.jump.t>=3&&++this.jump.hits>=2){
+          if(!this.riding&&!(this.engine.spm()>80&&this.shake>1.2))this.ride(true,'위치 건너뜀 '+(this.jump.d/1000).toFixed(1)+'km');
+          this.movingAt=t;this.est=clamp(this.jump.speed,15,80);this.estAt=t;
+          this.good={lat,lon,t};this.jump=null;
+          this.trail=[{lat,lon,accuracy,t}];this.farPos=null;   // 건너뛰기 전 위치로 속도를 다시 재지 않는다
+        }
+      }else{this.good={lat,lon,t};this.jump=null}
+    }
+    // 방향 (산악도로): 30m 이상 옮길 때마다
+    if(accuracy<=25){
+      const last=this.path.at(-1);
+      if(!last||meters({lat,lon},last)>=30){
+        const dir=last?Math.atan2((lon-last.lon)*Math.cos(lat*Math.PI/180),lat-last.lat)*180/Math.PI:null;
+        this.path.push({lat,lon,t,dir});
+      }
+    }
+    // 고도. 브라우저·안드로이드 값은 타원체 기준이라 국내에서는 대략 25m 크게 나온다
+    const h=typeof altitude==='number'?altitude-25:null;
+    this.altFix=h!==null&&(altitudeAccuracy??99)<=30?{h,t,lat,lon}:null;
+    if(h!==null&&altitudeAccuracy<=8){
+      const last=this.alts.at(-1);
+      const smooth=last&&t-last.t<30?last.h+(h-last.h)*.2:h;
+      this.alts.push({h:smooth,t});
+    }
+    this.sharp=accuracy<=10?this.sharp+1:0;
+    if(this.altFix||this.sharp>=3||(this.level==='지상'&&accuracy<=10)||(h!==null&&altitudeAccuracy<=60&&accuracy<=30))this.altOkAt=t;
+  }
+  ride(v,why){
+    this.riding=v;this.fast=this.walkFor=this.stillFor=0;this.why=why||'';
+    if(v)this.kind=null;
+  }
+  climb(t){
+    this.alts=this.alts.filter(q=>t-q.t<=180);
+    if(this.alts.length<2)return 0;
+    const hs=this.alts.map(q=>q.h);return Math.max(...hs)-Math.min(...hs);
+  }
+  turn(t){
+    this.path=this.path.filter(q=>t-q.t<=180);
+    let sum=0;
+    for(let i=2;i<this.path.length;i++){
+      const a=this.path[i-1].dir,b=this.path[i].dir;
+      if(a!==null&&b!==null){const d=Math.abs(((b-a+540)%360)-180);if(d<120)sum+=d}
+    }
+    return sum;
+  }
+  altitude(t,dt){
+    let g='지상';
+    const a=this.altFix;
+    if(this.acc===null)g='지상';
+    else if(this.acc>=300||t-this.fixAt>30)g='지하';
+    else if(!a||t-a.t>30)g=t-this.gpsAt<60&&this.gps>14?'지상':t-this.altOkAt>45?'지하':'지상';
+    else if(a.h>200)g='산';
+    else{
+      this.altBase=this.altBase.filter(q=>t-q.t<300);
+      if(!this.altBase.length||a.t>this.altBase.at(-1).t+5)this.altBase.push({...a});
+      const near=this.altBase.filter(q=>meters(q,a)<60);
+      if(!this.riding&&near.length&&a.h-Math.min(...near.map(q=>q.h))>(this.level==='빌딩'?8:15))g='빌딩';
+    }
+    if(g!==this.cand){this.cand=g;this.candFor=0}else this.candFor+=dt;
+    if(g!==this.level&&this.candFor>8)this.level=g;
+  }
+  update(t){
+    const dt=clamp(t-this.prev,0,1);this.prev=t;
+    while(this.samples.length&&this.samples[0][0]<t-2)this.samples.shift();
+    const silent=t-Math.max(this.lastData,this.began),lost=silent>4;
+    if(this.samples.length>10){
+      const m=this.samples.reduce((s,q)=>s+q[1],0)/this.samples.length;
+      this.shake=Math.sqrt(this.samples.reduce((s,q)=>s+(q[1]-m)**2,0)/this.samples.length);
+    }else if(lost)this.shake=0;
+    const fresh=t-this.gpsAt<6,gps=fresh?this.gps:null;
+    const stepping=!lost&&this.engine.moving(t)&&this.shake>RULE.stepShake;
+    if(stepping)this.stepAt=t;
+    const onFoot=t-this.stepAt<1.5;
+    const spm=onFoot?this.engine.spm():0;
+    // 타기 시작과 내리기
+    const fast=gps!==null&&(gps>RULE.rideFast||(gps>=RULE.rideSpeed&&!onFoot));
+    this.fast=fast?this.fast+dt:0;
+    if(!this.riding&&this.fast>RULE.rideHold)this.ride(true,'GPS 속도 '+Math.round(gps)+'km/h');
+    if(this.riding){
+      this.walkFor=spm>80&&this.shake>1.2&&t-this.movingAt>30&&(gps===null||gps<9)?this.walkFor+dt:0;
+      if(this.walkFor>RULE.leaveWalk)this.ride(false,'다시 걷기');
+      this.stillFor=!lost&&this.shake<.08&&t-this.movingAt>30?this.stillFor+dt:0;
+      if(this.stillFor>RULE.leaveStill)this.ride(false,'오래 멈춤');
+    }
+    this.altitude(t,dt);
+    const climb=this.climb(t);
+    let state,kind=null,stopped=false,speed=0,source='없음',why='';
+    if(this.riding){
+      state='vehicle';
+      // 도로: GPS 속도가 달리는 값으로 온다. 서 있는 동안에는 정확한 위치가 이어지면 그대로 둔다.
+      const seen=t-this.goodAt<RULE.subwayAfter;
+      if(this.kind===null||!['subway','car','mountain'].includes(this.kind))this.kind=t-this.movedAt<RULE.subwayAfter?'car':'subway';
+      else if(this.kind==='subway'&&t-this.movedAt<5&&t-this.goodRun>RULE.roadAfter)this.kind='car';
+      else if(this.kind!=='subway'&&!seen)this.kind='subway';
+      const turn=this.turn(t);
+      if(this.kind==='car'&&((climb>=RULE.mountainClimb&&turn>=RULE.mountainTurn)||climb>=60))this.kind='mountain';
+      else if(this.kind==='mountain'&&climb<15&&turn<180)this.kind='car';
+      kind=this.kind;
+      why=kind==='subway'?'정확한 GPS 속도 '+Math.round(Math.min(999,t-this.goodAt))+'초 없음':kind==='car'?'GPS 속도 이어짐':'오르내림 '+Math.round(climb)+'m, 굽이 '+Math.round(turn)+'도';
+      if(this.why)why=this.why+', '+why;
+      // 달리는지 서 있는지. 센서가 끊기면 달리는 중으로 본다
+      this.roll+=(Math.max(clamp((this.shake-.05)/.3),t-this.movingAt<30||lost?1:0)-this.roll)*(1-Math.exp(-dt/3));
+      if(kind!=='subway'&&gps!==null){speed=gps;source='GPS';stopped=gps<3}
+      else{
+        stopped=this.roll<.3;
+        speed=stopped?0:t-this.estAt<150?clamp(this.est,15,80):RULE.subwaySpeed;source='추정';
+      }
+    }else{
+      const cadence=spm*(spm>RULE.runSpm?1:.7)*.06;       // 걸음 수로 어림한 속도
+      const moving=gps!==null&&gps>=1.5&&gps<RULE.rideFast;
+      if(onFoot||(lost&&moving)){
+        // 흔들리지만 GPS가 정확하고 한동안 제자리면 제자리
+        this.lowFor=gps!==null&&this.acc<=20&&gps<1?this.lowFor+dt:gps===null||gps>2?0:this.lowFor;
+        state=this.lowFor>RULE.spotAfter?'spot':'feet';
+        if(gps!==null&&gps>=1){speed=gps;source='GPS'}else if(state==='feet'){speed=cadence||3;source='걸음'}
+        if(state==='feet'){
+          const run=(spm>RULE.runSpm&&(gps===null||gps>=5))||(gps!==null&&gps>RULE.runSpeed);
+          const want=run?'run':'walk';
+          this.feetFor=want!==this.feet?this.feetFor+dt:0;
+          if(this.feetFor>4){this.feet=want;this.feetFor=0}
+          kind=this.feet;
+          if(kind==='walk'&&(climb>=RULE.hikeClimb||(this.kind==='hike'&&climb>=RULE.hikeKeep)))kind='hike';
+          this.kind=kind;
+          why=(lost?'센서 끊김, GPS 이동':'걸음 '+Math.round(spm)+'/분')+(kind==='hike'?', 오르내림 '+Math.round(climb)+'m':'');
+        }else why='걸음 같은 흔들림, GPS 제자리 '+Math.round(this.lowFor)+'초';
+      }else{state='rest';why=lost?'센서 끊김, 이동 없음':'걸음 없음';this.lowFor=0;this.feetFor=0}
+    }
+    if(state==='rest'&&this.state!=='rest')this.restSince=t;
+    if(state!==this.state)this.speed=speed;
+    this.state=state;
+    this.speed+=(speed-this.speed)*(1-Math.exp(-dt/(speed<this.speed?1:2.5)));
+    return {state,kind,stopped,speed:this.speed,source,why,alt:this.level,climb,shake:this.shake,spm,
+      restFor:state==='rest'?t-this.restSince:0,lost};
+  }
+}
+
+// ── 지역 타일 세 단계: 20km(음계) · 2km(악기) · 150m(가락)
+const SIZES={region:20000,town:2000,alley:150};
+class Places{
+  constructor(){this.anchor=null;this.now=null}
+  fix(c){
+    const {latitude:lat,longitude:lon,accuracy}=c;
+    if(accuracy>200)return false;
+    const p={lat,lon,accuracy};
+    if(this.anchor&&meters(p,this.anchor)<Math.max(60,accuracy,this.anchor.accuracy))return false;
+    this.anchor=p;
+    const x=lon*111320*Math.cos(Math.round(lat)*Math.PI/180),y=lat*111320,now={};
+    for(const k in SIZES)now[k]={col:Math.floor(x/SIZES[k]),row:Math.floor(y/SIZES[k])};
+    const changed=JSON.stringify(now)!==JSON.stringify(this.now);
+    this.now=now;return changed;
+  }
+}
+
+class Progress{
+  constructor(data){this.sec={walk:0,run:0,hike:0,subway:0,car:0,mountain:0,...data};this.alt=null}
+  add(status,dt){
+    const k=status.kind;
+    if(!k||status.stopped||status.state==='spot'||status.state==='rest')return false;
+    const before=levelOf(this.sec[k]);
+    this.sec[k]+=dt*WEIGHT[k];
+    return levelOf(this.sec[k])>before;
+  }
+  climbed(m){const before=levelOf(this.sec.hike);this.sec.hike+=m*CLIMB_BONUS;return levelOf(this.sec.hike)>before}
+  level(k){return levelOf(this.sec[k])}
+}
+
+const api={StepEngine,Classifier,Places,Progress,RULE,LEVELS,NAMES};
+if(typeof module!=='undefined')module.exports=api;else window.Core=api;
+})();

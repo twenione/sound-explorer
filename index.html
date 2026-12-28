@@ -161,15 +161,11 @@ const clock=()=>performance.now()/1000;
 let ctx=null,out,verb,noise,pad,padTone,padGain,rideGain,rideTone,timer=null,lock=null;
 const on={m:true,h:true,p:true},bus={};
 let samples=[],lastData=0,began=0,lost=false,move=0,pace=0,shake=0,riding=false,prev=0,roll=0,rolled=false,logs=[],wasState='';
-if(window.App)logs=App.readLog().split('\n').filter(Boolean).slice(-3000);   // 앱: 지난 기록을 이어 간다
 function note(s){
-  logs.push(new Date().toTimeString().slice(0,8)+' '+s);if(logs.length>(window.App?3000:300))logs.shift();
-  window.App?.appendLog(logs.at(-1));
+  logs.push(new Date().toTimeString().slice(0,8)+' '+s);if(logs.length>300)logs.shift();
   $('log').textContent=logs.join('\n');
 }
 
-// 안드로이드 앱이 기록을 남기고 소리 장치 상태를 확인할 때 쓴다
-window.appNote=note;window.appAudio=()=>ctx?[ctx.state,ctx.currentTime]:null;
 function build(){
   ctx=new AudioContext({latencyHint:'playback'});
   const gain=v=>{const g=ctx.createGain();g.gain.value=v;return g};
@@ -396,7 +392,7 @@ function setRide(v,why){
 function motion(e){
   const a=e.accelerationIncludingGravity;
   if(!a||a.x===null)return;
-  const t=e.t??clock();                 // 앱에서는 센서가 잰 시각을 쓴다
+  const t=clock();
   if(lost){note('센서 다시 들어옴 ('+(t-lastData).toFixed(1)+'초 끊김)');lost=false}
   lastData=t;
   samples.push([t,Math.hypot(a.x,a.y,a.z)]);
@@ -465,7 +461,7 @@ $('go').onclick=async()=>{
     build();ctx.resume();
     engine.reset();samples=[];lastData=0;lost=false;move=pace=shake=roll=0;rolled=false;wasState='';cell='';weights={};pads=new Map();where=alt=null;altBase=[];level='지상';levelCand='';levelFor=0;hits=fixAt=speed=fast=walkFor=movingAt=logged=0;trail=[];altOkAt=clock();gpsAt=0;farPos=good=jump=motif=anchor=null;drift=sharp=0;began=prev=clock();
     addEventListener('devicemotion',motion);
-    timer=setInterval(tick,100);$('go').textContent='멈추기';note('버전 12-24 저녁 10'+(window.App?' · APK 0.1':''));
+    timer=setInterval(tick,100);$('go').textContent='멈추기';note('버전 12-24 저녁 10');
     wake();
     watch=navigator.geolocation?.watchPosition(position,e=>{note('위치를 못 받음: '+e.message);$('place').textContent='위치를 받지 못했습니다.'},{enableHighAccuracy:true,maximumAge:0});
     const p=await window.claude?.use?.('permissions');

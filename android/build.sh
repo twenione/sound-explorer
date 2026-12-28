@@ -6,11 +6,14 @@
 set -e
 cd "$(dirname "$0")"
 : "${ANDROID_JAR:?}" "${KEYSTORE:?}" "${KEYSTORE_PASS_FILE:?}"
-VERSION_CODE=1
-VERSION_NAME=0.1
+VERSION_CODE=2
+VERSION_NAME=0.2
 OUT=$(mktemp -d)
 mkdir "$OUT/assets" "$OUT/gen" "$OUT/classes"
-cp ../index.html assets/bridge.js "$OUT/assets/"
+# app.html에 core.js, synth.js를 끼워 넣어 한 파일로 만든다
+awk '/^<!--include .*-->$/{f="assets/"$2; sub(/-->$/,"",f); print "<script>"; while((getline l < f)>0) print l; print "</script>"; next} {print}' \
+  assets/app.html > "$OUT/assets/index.html"
+cp assets/bridge.js "$OUT/assets/"
 aapt2 compile --dir res -o "$OUT/res.zip"
 aapt2 link -I "$ANDROID_JAR" --manifest AndroidManifest.xml --min-sdk-version 26 --target-sdk-version 34 \
   --version-code $VERSION_CODE --version-name $VERSION_NAME --java "$OUT/gen" -A "$OUT/assets" -o "$OUT/base.apk" "$OUT/res.zip"

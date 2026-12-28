@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><title>소리 탐험</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:light dark}
+body{margin:0 auto;max-width:480px;padding:18px;font:16px/1.55 system-ui,sans-serif}
+h1{font-size:22px;margin:0 0 10px}
+button,select{min-height:52px;font:700 17px system-ui;border-radius:12px;border:2px solid #1f6f5c;background:transparent;color:inherit}
+.big{width:100%;margin:0 0 10px}
+#go{background:#1f6f5c;color:#fff}
+button[aria-pressed=true]{background:#5a3d8c;border-color:#5a3d8c;color:#fff}
+#state{font-size:24px;font-weight:700;min-height:1.6em;margin:8px 0 0}
+pre{white-space:pre-wrap;font-size:12px;user-select:all}
+fieldset{border:2px solid #5a3d8c;border-radius:12px;margin:0 0 12px;padding:10px}
+fieldset select,fieldset input[type=range]{width:100%;margin:0 0 8px}
+.row{display:flex;gap:6px;margin:0 0 8px}.row>*{flex:1}
+table{border-collapse:collapse;width:100%}td{padding:2px 4px}td+td{text-align:right}
+</style></head><body>
+<h1>소리 탐험</h1>
+<button id="go" class="big">시작</button>
+<button id="ride" class="big" aria-pressed="false">지하철·버스 타는 중</button>
+<button id="preview" class="big" aria-pressed="false">미리 듣기</button>
+<fieldset id="panel" hidden><legend>미리 듣기 (레벨과 기록은 그대로)</legend>
+<select id="pKind"><option value="walk">걷기</option><option value="run">달리기</option><option value="hike">하이킹</option><option value="subway">지하철</option><option value="car">자동차</option><option value="mountain">산악도로</option><option value="spot">제자리</option><option value="rest">쉼</option></select>
+<div class="row" id="pLevel"><button data-v="1" aria-pressed="true">레벨1</button><button data-v="2">레벨2</button><button data-v="3">레벨3</button><button data-v="4">레벨4</button></div>
+<label>속도 <span id="pSpeedText"></span><input type="range" id="pSpeed" min="0" max="100"></label>
+<select id="pAlt"><option>지상</option><option>지하</option><option>산</option><option>빌딩</option></select>
+<div class="row"><button data-move="region">다른 도시</button><button data-move="town">다른 동네</button><button data-move="alley">다른 골목</button></div>
+<label><input type="checkbox" id="pStop"> 정차 중 (탈것)</label>
+<select id="pRest"><option value="2">쉼: 멈춘 직후</option><option value="20" selected>쉼: 잠시 뒤</option><option value="320">쉼: 5분 뒤</option></select>
+</fieldset>
+<p id="state" aria-live="polite"></p>
+<p id="info"></p>
+<p id="place"></p>
+<details><summary>종류별 레벨</summary><table id="levels"></table></details>
+<details><summary>끊김 기록</summary><button id="copy" class="big">기록 전체 복사</button><pre id="log">아직 없음</pre></details>
+<p><small>이어폰을 끼고 시작을 누릅니다. 화면을 잠가도 계속됩니다. 위치와 기록은 이 폰의 앱에만 저장되고 어디로도 보내지 않습니다.</small></p>
+<!--include core.js-->
+<!--include synth.js-->
+<script>
+{
+const VERSION='APK 0.2 (새 소리 설계)';
+const $=i=>document.getElementById(i);
+const clock=()=>performance.now()/1000;
+const load=k=>{try{return JSON.parse(localStorage.getItem(k))||{}}catch(e){return{}}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
+const NAMES=Core.NAMES,progress=new Core.Progress(load('levels')),cells=load('cells');
+let ctx=null,synth=null,timer=null,watch=null,running=false,core=null,places=null,prev=0,saved=0,logged=0,lost=false,key='',alley='',climbRef=null;
+let logs=window.App?App.readLog().split('\n').filter(Boolean).slice(-3000):[];
+function note(s){
+  logs.push(new Date().toTimeString().slice(0,8)+' '+s);if(logs.length>3000)logs.shift();
+  window.App?.appendLog(logs.at(-1));
+  $('log').textContent=logs.slice(-200).join('\n');
+}
+window.appNote=note;window.appAudio=()=>ctx?[ctx.state,ctx.currentTime]:null;
+
+// ── 미리 듣기
+let preview=false;
+const P={level:1,restFor:20,region:0,town:0,alley:0};
+const SPEED={walk:5,run:11,hike:4,subway:35,car:60,mountain:40,spot:0,rest:0};
+const placeOf=()=>({region:{col:P.region,row:0},town:{col:P.town,row:0},alley:{col:P.alley,row:0}});
+function previewParams(){
+  const k=$('pKind').value,vehicle=['subway','car','mountain'].includes(k);
+  return {mode:k==='spot'||k==='rest'?k:vehicle?'vehicle':'feet',kind:k,speed:+$('pSpeed').value,
+    climb:k==='hike'?30:k==='mountain'?50:0,stopped:vehicle&&$('pStop').checked,restFor:P.restFor,
+    alt:$('pAlt').value,level:P.level,place:placeOf()};
+}
+function showPreview(){
+  const p=previewParams(),v=Synth.voiceOf(p.place);
+  $('pSpeedText').textContent=p.speed+'km/h';
+  $('state').textContent='미리 듣기: '+NAMES[p.kind]+' · 레벨 '+p.level;
+  $('place').textContent='음계 '+v.scale.name+' · 악기 '+v.inst.name;
+  $('info').textContent='';
+}
+
+function audio(){
+  if(ctx)return;
+  ctx=new AudioContext({latencyHint:'playback'});synth=Synth.create(ctx);
+  ctx.onstatechange=()=>note('소리 장치: '+ctx?.state);
+  ctx.resume();prev=clock();timer=setInterval(tick,100);
+}
+function silence(){
+  if(running||preview||!ctx)return;
+  clearInterval(timer);timer=null;ctx.onstatechange=null;ctx.close();ctx=synth=null;
+  $('state').textContent=$('info').textContent=$('place').textContent='';
+}
+
+function motion(e){
+  const a=e.accelerationIncludingGravity;
+  if(!a||a.x===null)return;
+  core.accel(e.t??clock(),a.x,a.y,a.z);
+}
+function position(p){
+  const t=clock(),c=p.coords;
+  const gap=core.fixAt>0?t-core.fixAt:0;
+  core.fix(t,c);places.fix(c);
+  if(t-logged>=10){
+    logged=t;
+    note('위치 오차 '+Math.round(c.accuracy)+'m, 간격 '+gap.toFixed(0)+'초, GPS 속도 '+(typeof c.speed==='number'?Math.round(c.speed*3.6)+'km/h':'없음')+
+      ', 고도 '+(typeof c.altitude==='number'?Math.round(c.altitude)+'m(오차 '+(typeof c.altitudeAccuracy==='number'?Math.round(c.altitudeAccuracy):'?')+')':'없음'));
+  }
+}
+function arrive(){
+  const a=places.now?.alley;if(!a)return;
+  const k=a.row+':'+a.col;
+  if(k===alley)return;
+  alley=k;const fresh=!cells[k];cells[k]=(cells[k]||0)+1;save('cells',cells);
+  if(!preview)synth.arrive(ctx.currentTime,fresh);
+}
+function tick(){
+  if(!ctx)return;
+  const t=clock(),dt=Math.min(.5,t-prev);prev=t;
+  if(ctx.state!=='running')ctx.resume();
+  let status=null;
+  if(running){
+    status=core.update(t);
+    if(status.lost!==lost){lost=status.lost;note(lost?'센서 끊김':'센서 다시 들어옴')}
+    let up=progress.add(status,dt);
+    // 하이킹에서 오른 높이만큼 추가
+    const h=core.alts.at(-1)?.h;
+    if(status.kind==='hike'&&h!==undefined){
+      if(climbRef===null||h<climbRef)climbRef=h;else if(h-climbRef>=3){up=progress.climbed(h-climbRef)||up;climbRef=h}
+    }else climbRef=null;
+    if(up){note('레벨 올라감: '+NAMES[status.kind]+' '+progress.level(status.kind));if(!preview)synth.levelUp(ctx.currentTime)}
+    if(t-saved>10){saved=t;save('levels',progress.sec)}
+    arrive();
+  }
+  if(preview){synth.tick(ctx.currentTime,dt,previewParams());showPreview();return}
+  if(!status)return;
+  const level=status.kind?progress.level(status.kind):status.state==='rest'?Math.max(...Object.keys(progress.sec).map(k=>progress.level(k))):1;
+  synth.tick(ctx.currentTime,dt,{mode:status.state,kind:status.kind,speed:status.speed,climb:status.climb,stopped:status.stopped,
+    restFor:status.restFor,alt:status.alt,level,place:places.now});
+  const name=status.state==='vehicle'?'탈것 · '+NAMES[status.kind]+(status.stopped?' (정차)':''):status.state==='feet'?NAMES[status.kind]:NAMES[status.state];
+  const line=Math.round(status.speed)+'km/h('+status.source+'), 고도 '+status.alt+(status.kind?', 레벨 '+level:'');
+  $('ride').setAttribute('aria-pressed',core.riding);
+  if(name!==key){key=name;note('상태: '+name+' (근거: '+status.why+') '+line)}
+  else if(t-(tick.at||0)>30){tick.at=t;note('판정: '+name+', '+line+', 흔들림 '+status.shake.toFixed(2))}
+  const v=Synth.voiceOf(places.now);
+  $('state').textContent=name;
+  $('info').textContent=line;
+  $('place').textContent=places.now?'음계 '+v.scale.name+' · 악기 '+v.inst.name:'위치 기다리는 중';
+  if(Math.floor(t)!==tick.table){tick.table=Math.floor(t);table()}
+}
+function table(){
+  $('levels').innerHTML=Object.keys(progress.sec).map(k=>'<tr><td>'+NAMES[k]+'</td><td>레벨 '+progress.level(k)+' · '+
+    Math.floor(progress.sec[k]/60)+'분'+(progress.level(k)<4?' / 다음 '+Core.LEVELS[progress.level(k)]/60+'분':'')+'</td></tr>').join('');
+}
+function stop(){
+  running=false;save('levels',progress.sec);removeEventListener('devicemotion',motion);
+  navigator.geolocation?.clearWatch(watch);
+  $('go').textContent='시작';$('ride').setAttribute('aria-pressed',false);
+  note('멈춤');silence();
+}
+$('go').onclick=()=>{
+  if(running)return stop();
+  try{
+    core=new Core.Classifier(clock());places=new Core.Places();key=alley='';lost=false;logged=saved=0;climbRef=null;
+    audio();running=true;addEventListener('devicemotion',motion);
+    $('go').textContent='멈추기';note('버전 '+VERSION);
+    watch=navigator.geolocation?.watchPosition(position,e=>note('위치를 못 받음: '+e.message),{enableHighAccuracy:true,maximumAge:0});
+  }catch(e){note('시작 실패: '+e.message);$('info').textContent='시작하지 못했습니다: '+e.message}
+};
+$('ride').onclick=()=>{
+  if(!running)return;
+  core.ride(!core.riding,core.riding?'':'버튼');$('ride').setAttribute('aria-pressed',core.riding);
+  note('탈것 버튼 '+(core.riding?'켜짐':'꺼짐'));
+};
+$('preview').onclick=()=>{
+  preview=!preview;$('preview').setAttribute('aria-pressed',preview);$('panel').hidden=!preview;
+  $('preview').textContent=preview?'미리 듣기 끝내기':'미리 듣기';key='';
+  if(preview){audio();showPreview()}else silence();
+};
+$('pKind').onchange=()=>{$('pSpeed').value=SPEED[$('pKind').value];showPreview()};
+$('pSpeed').value=SPEED.walk;
+for(const b of $('pLevel').children)b.onclick=()=>{
+  P.level=+b.dataset.v;for(const x of $('pLevel').children)x.setAttribute('aria-pressed',x===b);
+};
+for(const b of document.querySelectorAll('[data-move]'))b.onclick=()=>{P[b.dataset.move]++};
+$('pRest').onchange=()=>{P.restFor=+$('pRest').value};
+$('copy').onclick=async()=>{
+  try{await navigator.clipboard.writeText(logs.join('\n'));$('copy').textContent='복사됨 ('+logs.length+'줄)'}
+  catch(e){$('copy').textContent='복사 실패'}
+  setTimeout(()=>$('copy').textContent='기록 전체 복사',3000);
+};
+$('log').textContent=logs.slice(-200).join('\n')||'아직 없음';table();
+}
+</script></body></html>

@@ -41,9 +41,4 @@ window.__beat=(sensors,fixes,screen,front)=>{
   const [state,time]=a,played=time-lastAudio;lastAudio=time;
   window.appNote('앱 30초: 센서 '+sensors+'회, 위치 '+fixes+'회, 소리 '+(played<0?time:played).toFixed(0)+'초 ('+state+') · 화면 '+(screen?'켜짐':'꺼짐')+', 앱 '+(front?'앞':'뒤'));
 };
-addEventListener('DOMContentLoaded',()=>{
-  const p=document.querySelectorAll('p');
-  p[0].textContent='이어폰을 끼고 시작을 누릅니다. 화면을 잠그거나 다른 앱을 써도 계속됩니다. 지하철·버스는 자동으로 바뀌고, 안 바뀌면 아래 버튼을 누릅니다.';
-  const s=document.querySelector('small');s.textContent=s.textContent.replace('브라우저','앱');
-});
 })();
