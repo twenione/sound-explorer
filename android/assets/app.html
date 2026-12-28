@@ -39,7 +39,7 @@ table{border-collapse:collapse;width:100%}td{padding:2px 4px}td+td{text-align:ri
 <!--include synth.js-->
 <script>
 {
-const VERSION='APK 0.2 (새 소리 설계)';
+const VERSION='APK 0.3';
 const $=i=>document.getElementById(i);
 const clock=()=>performance.now()/1000;
 const load=k=>{try{return JSON.parse(localStorage.getItem(k))||{}}catch(e){return{}}};
@@ -134,7 +134,8 @@ function tick(){
   const line=Math.round(status.speed)+'km/h('+status.source+'), 고도 '+status.alt+(status.kind?', 레벨 '+level:'');
   $('ride').setAttribute('aria-pressed',core.riding);
   if(name!==key){key=name;note('상태: '+name+' (근거: '+status.why+') '+line)}
-  else if(t-(tick.at||0)>30){tick.at=t;note('판정: '+name+', '+line+', 흔들림 '+status.shake.toFixed(2))}
+  // 타는 중에는 정차 기준을 맞추기 위해 5초마다 남긴다
+  if(t-(tick.at||0)>(status.state==='vehicle'?5:30)){tick.at=t;note('판정: '+name+', '+line+', 흔들림 '+status.shake.toFixed(2)+', 떨림 '+status.tremor.toFixed(3))}
   const v=Synth.voiceOf(places.now);
   $('state').textContent=name;
   $('info').textContent=line;

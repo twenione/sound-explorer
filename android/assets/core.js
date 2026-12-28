@@ -117,7 +117,7 @@ class StepEngine {
 
 // ── 바꾸기 쉬운 값
 const RULE={
-  stepShake:.8, rideSpeed:8, rideFast:21, rideHold:8, leaveWalk:20, leaveStill:600,
+  stepShake:.8, stepHold:2, rideSpeed:8, rideFast:21, rideHold:8, leaveWalk:20, leaveStill:600,
   spotAfter:10, runSpm:140, runSpeed:9, hikeClimb:15, hikeKeep:6,
   subwayAfter:40, roadAfter:30, roadMove:15, mountainClimb:25, mountainTurn:270, subwaySpeed:35,
 };
@@ -133,7 +133,7 @@ const NAMES={walk:'걷기',run:'달리기',hike:'하이킹',subway:'지하철',c
 
 class Classifier{
   constructor(t=0){
-    this.engine=new StepEngine();this.samples=[];this.lastData=-1e9;this.began=t;this.shake=0;this.stepAt=-1e9;
+    this.engine=new StepEngine();this.samples=[];this.lastData=-1e9;this.began=t;this.shake=0;this.tremor=0;this.stepAt=-1e9;this.stepRun=0;this.gapRun=0;this.spm=0;this.under=false;this.sky=0;
     this.fixAt=-1e9;this.acc=null;this.gps=0;this.gpsAt=-1e9;this.goodAt=-1e9;this.goodRun=0;this.movedAt=-1e9;
     this.trail=[];this.farPos=null;this.good=null;this.jump=null;this.movingAt=-1e9;this.est=0;this.estAt=-1e9;
     this.riding=false;this.fast=0;this.walkFor=0;this.stillFor=0;this.why='';
@@ -174,7 +174,7 @@ class Classifier{
       const d=this.good?meters({lat,lon},this.good):0;
       if(d>400&&t-this.good.t<900&&(this.jump||d/(t-this.good.t)>5)){
         if(!this.jump){this.jump={hits:0,t,speed:d/(t-this.good.t)*3.6,d}}
-        else if(t-this.jump.t>=3&&++this.jump.hits>=2){
+        else if(t-this.jump.t>=3&&++this.jump.hits>=(this.jump.d>800?1:2)){
           if(!this.riding&&!(this.engine.spm()>80&&this.shake>1.2))this.ride(true,'위치 건너뜀 '+(this.jump.d/1000).toFixed(1)+'km');
           this.movingAt=t;this.est=clamp(this.jump.speed,15,80);this.estAt=t;
           this.good={lat,lon,t};this.jump=null;
@@ -199,6 +199,7 @@ class Classifier{
       this.alts.push({h:smooth,t});
     }
     this.sharp=accuracy<=10?this.sharp+1:0;
+    this.sky=own&&accuracy<=15?this.sky+1:0;
     if(this.altFix||this.sharp>=3||(this.level==='지상'&&accuracy<=10)||(h!==null&&altitudeAccuracy<=60&&accuracy<=30))this.altOkAt=t;
   }
   ride(v,why){
@@ -232,6 +233,11 @@ class Classifier{
       const near=this.altBase.filter(q=>meters(q,a)<60);
       if(!this.riding&&near.length&&a.h-Math.min(...near.map(q=>q.h))>(this.level==='빌딩'?8:15))g='빌딩';
     }
+    // 지하철 안과 역에서는 위치 오차와 고도 값이 좋아 보여도 믿지 않는다.
+    // 오차 10m 이하가 3번, 또는 GPS 속도가 있는 오차 15m 이하가 5번 이어져야 지상으로 본다.
+    if(this.riding&&this.kind==='subway'){g='지하';this.under=true;this.sharp=this.sky=0}
+    else if(g==='지하')this.under=true;
+    else if(this.under){if(this.sharp>=3||this.sky>=5)this.under=false;else g='지하'}
     if(g!==this.cand){this.cand=g;this.candFor=0}else this.candFor+=dt;
     if(g!==this.level&&this.candFor>8)this.level=g;
   }
@@ -243,11 +249,16 @@ class Classifier{
       const m=this.samples.reduce((s,q)=>s+q[1],0)/this.samples.length;
       this.shake=Math.sqrt(this.samples.reduce((s,q)=>s+(q[1]-m)**2,0)/this.samples.length);
     }else if(lost)this.shake=0;
+    // 떨림: 바로 앞 값과의 차이. 열차의 잔진동을 보려고 기록에만 남긴다.
+    this.tremor=this.samples.length>10?Math.sqrt(this.samples.reduce((s,q,i)=>i?s+(q[1]-this.samples[i-1][1])**2:0,0)/(this.samples.length-1)):0;
     const fresh=t-this.gpsAt<6,gps=fresh?this.gps:null;
-    const stepping=!lost&&this.engine.moving(t)&&this.shake>RULE.stepShake;
-    if(stepping)this.stepAt=t;
+    const stepping=!lost&&this.engine.moving(t)&&this.engine.period>0&&this.shake>RULE.stepShake;
+    if(stepping){this.stepRun+=dt;this.gapRun=0}
+    else if((this.gapRun+=dt)>.6)this.stepRun=0;
+    // 이미 걷는 중이면 바로 이어 간다
+    if(stepping&&(this.stepRun>=RULE.stepHold||t-this.stepAt<1.5)){this.stepAt=t;this.spm=this.engine.spm()}
     const onFoot=t-this.stepAt<1.5;
-    const spm=onFoot?this.engine.spm():0;
+    const spm=onFoot?this.spm:0;
     // 타기 시작과 내리기
     const fast=gps!==null&&(gps>RULE.rideFast||(gps>=RULE.rideSpeed&&!onFoot));
     this.fast=fast?this.fast+dt:0;
@@ -305,7 +316,7 @@ class Classifier{
     if(state!==this.state)this.speed=speed;
     this.state=state;
     this.speed+=(speed-this.speed)*(1-Math.exp(-dt/(speed<this.speed?1:2.5)));
-    return {state,kind,stopped,speed:this.speed,source,why,alt:this.level,climb,shake:this.shake,spm,
+    return {state,kind,stopped,speed:this.speed,source,why,alt:this.level,climb,shake:this.shake,tremor:this.tremor,spm,
       restFor:state==='rest'?t-this.restSince:0,lost};
   }
 }
