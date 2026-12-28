@@ -6,8 +6,8 @@
 set -e
 cd "$(dirname "$0")"
 : "${ANDROID_JAR:?}" "${KEYSTORE:?}" "${KEYSTORE_PASS_FILE:?}"
-VERSION_CODE=3
-VERSION_NAME=0.3
+VERSION_CODE=4
+VERSION_NAME=0.4
 OUT=$(mktemp -d)
 mkdir "$OUT/assets" "$OUT/gen" "$OUT/classes"
 # app.html에 core.js, synth.js를 끼워 넣어 한 파일로 만든다

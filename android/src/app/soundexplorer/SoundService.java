@@ -26,12 +26,21 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.telephony.CellInfo;
+import android.telephony.CellInfoGsm;
+import android.telephony.CellInfoLte;
+import android.telephony.CellInfoNr;
+import android.telephony.CellInfoWcdma;
+import android.telephony.CellIdentityNr;
+import android.telephony.TelephonyManager;
+import java.util.List;
 import java.util.Locale;
 
 /** 화면이 잠겨도 센서와 위치를 받아 소리 페이지에 넣어 주는 포그라운드 서비스. */
 public class SoundService extends Service implements SensorEventListener, LocationListener {
     private static final String STOP = "app.soundexplorer.STOP";
     private static final int FRAME_MS = 50;
+    private static final int CELL_MS = 10000;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final StringBuilder samples = new StringBuilder();
@@ -59,6 +68,93 @@ public class SoundService extends Service implements SensorEventListener, Locati
             handler.postDelayed(this, FRAME_MS);
         }
     };
+
+    // 기지국 번호와 신호 세기는 기록에만 남긴다 (판정과 소리에는 쓰지 않는다)
+    private final Runnable cellTick = new Runnable() {
+        @Override public void run() {
+            readCells();
+            handler.postDelayed(this, CELL_MS);
+        }
+    };
+
+    @SuppressWarnings("MissingPermission")
+    private void readCells() {
+        try {
+            TelephonyManager phone = (TelephonyManager) getSystemService(TELEPHONY_SERVICE);
+            if (Build.VERSION.SDK_INT >= 29) {
+                // 화면이 꺼지면 저장된 값이 오래되므로 새로 달라고 요청한다
+                phone.requestCellInfoUpdate(getMainExecutor(), new TelephonyManager.CellInfoCallback() {
+                    @Override public void onCellInfo(List<CellInfo> cells) {
+                        noteCells(cells);
+                    }
+
+                    @Override public void onError(int code, Throwable detail) {
+                        if (running) note("기지국: 읽지 못함 (" + code + ")");
+                    }
+                });
+            } else {
+                noteCells(phone.getAllCellInfo());
+            }
+        } catch (RuntimeException e) {
+            note("기지국: 읽지 못함 (" + e.getClass().getSimpleName() + ")");
+        }
+    }
+
+    private void noteCells(List<CellInfo> cells) {
+        if (!running) return;
+        StringBuilder used = new StringBuilder();
+        StringBuilder near = new StringBuilder();
+        int others = 0;
+        long newest = 0;
+        if (cells != null) {
+            for (CellInfo c : cells) {
+                long at = Build.VERSION.SDK_INT >= 30 ? c.getTimestampMillis() : c.getTimeStamp() / 1000000;
+                newest = Math.max(newest, at);
+                if (c.isRegistered()) {
+                    used.append(used.length() > 0 ? " / " : "").append(describe(c, true));
+                } else if (++others <= 3) {
+                    near.append(others > 1 ? ", " : "").append(describe(c, false));
+                }
+            }
+        }
+        if (used.length() == 0) used.append("연결 없음");
+        String age = newest > 0 ? (SystemClock.elapsedRealtime() - newest) / 1000 + "초 전 값" : "값 없음";
+        note("기지국: " + used + " · 주변 " + others + (others > 0 ? " [" + near + "]" : "")
+                + " · " + age + (power.isInteractive() ? "" : " · 화면 꺼짐"));
+    }
+
+    /** 연결된 기지국은 고유 번호까지, 주변은 구분 번호(pci)와 세기만. */
+    private static String describe(CellInfo c, boolean full) {
+        if (c instanceof CellInfoLte) {
+            android.telephony.CellIdentityLte id = ((CellInfoLte) c).getCellIdentity();
+            int dbm = ((CellInfoLte) c).getCellSignalStrength().getDbm();
+            return "LTE " + (full ? "ci " + number(id.getCi()) + " tac " + number(id.getTac()) + " " : "")
+                    + "pci " + number(id.getPci()) + " " + number(dbm) + "dBm";
+        }
+        if (Build.VERSION.SDK_INT >= 29 && c instanceof CellInfoNr) {
+            CellIdentityNr id = (CellIdentityNr) ((CellInfoNr) c).getCellIdentity();
+            int dbm = ((CellInfoNr) c).getCellSignalStrength().getDbm();
+            String nci = id.getNci() == Long.MAX_VALUE ? "?" : String.valueOf(id.getNci());
+            return "5G " + (full ? "nci " + nci + " tac " + number(id.getTac()) + " " : "")
+                    + "pci " + number(id.getPci()) + " " + number(dbm) + "dBm";
+        }
+        if (c instanceof CellInfoWcdma) {
+            android.telephony.CellIdentityWcdma id = ((CellInfoWcdma) c).getCellIdentity();
+            return "3G " + (full ? "cid " + number(id.getCid()) + " lac " + number(id.getLac()) + " " : "")
+                    + "psc " + number(id.getPsc()) + " "
+                    + number(((CellInfoWcdma) c).getCellSignalStrength().getDbm()) + "dBm";
+        }
+        if (c instanceof CellInfoGsm) {
+            android.telephony.CellIdentityGsm id = ((CellInfoGsm) c).getCellIdentity();
+            return "2G " + (full ? "cid " + number(id.getCid()) + " lac " + number(id.getLac()) + " " : "")
+                    + number(((CellInfoGsm) c).getCellSignalStrength().getDbm()) + "dBm";
+        }
+        return "기타";
+    }
+
+    private static String number(int value) {
+        return value == Integer.MAX_VALUE ? "?" : String.valueOf(value);
+    }
 
     private final BroadcastReceiver screen = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -110,6 +206,7 @@ public class SoundService extends Service implements SensorEventListener, Locati
         registerReceiver(screen, filter);
         beatAt = SystemClock.elapsedRealtime();
         handler.post(frame);
+        if (located) handler.postDelayed(cellTick, 1000);
         note("앱 서비스 시작 (안드로이드 " + Build.VERSION.RELEASE + ", " + Build.MODEL.replace("'", "") + ")");
         return START_NOT_STICKY;
     }
@@ -184,6 +281,7 @@ public class SoundService extends Service implements SensorEventListener, Locati
         if (running) {
             running = false;
             handler.removeCallbacks(frame);
+            handler.removeCallbacks(cellTick);
             sensors.unregisterListener(this);
             locations.removeUpdates(this);
             unregisterReceiver(screen);
