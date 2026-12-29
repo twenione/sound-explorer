@@ -65,7 +65,17 @@ final class Web {
         Bridge(Context app) {
             this.app = app;
             log = new File(app.getFilesDir(), "log.txt");
-            if (log.length() > 600000) log.delete();
+            if (log.length() > 1500000) trim();
+        }
+
+        // 너무 커지면 지우지 않고 뒤쪽만 남긴다
+        private void trim() {
+            String all = readLog();
+            String kept = all.substring(all.indexOf('\n', all.length() / 2) + 1);
+            try (FileOutputStream out = new FileOutputStream(log, false)) {
+                out.write(kept.getBytes("UTF-8"));
+            } catch (Exception ignored) {
+            }
         }
 
         @JavascriptInterface public void start() {

@@ -33,7 +33,7 @@ table{border-collapse:collapse;width:100%}td{padding:2px 4px}td+td{text-align:ri
 <p id="info"></p>
 <p id="place"></p>
 <details><summary>종류별 레벨</summary><table id="levels"></table></details>
-<details><summary>끊김 기록</summary><button id="copy" class="big">기록 전체 복사</button><pre id="log">아직 없음</pre></details>
+<details><summary>끊김 기록</summary><button id="copyRun" class="big">이번 실행만 짧게 복사</button><button id="copy" class="big">기록 전체 복사</button><p id="kept"></p><pre id="log">아직 없음</pre></details>
 <p><small>이어폰을 끼고 시작을 누릅니다. 화면을 잠가도 계속됩니다. 위치와 기록은 이 폰의 앱에만 저장되고 어디로도 보내지 않습니다.</small></p>
 <!--include core.js-->
 <!--include synth.js-->
@@ -46,11 +46,17 @@ const load=k=>{try{return JSON.parse(localStorage.getItem(k))||{}}catch(e){retur
 const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
 const NAMES=Core.NAMES,progress=new Core.Progress(load('levels')),cells=load('cells');
 let ctx=null,synth=null,timer=null,watch=null,running=false,core=null,places=null,prev=0,saved=0,logged=0,lost=false,key='',alley='',climbRef=null;
-let logs=window.App?App.readLog().split('\n').filter(Boolean).slice(-3000):[];
+let logs=window.App?App.readLog().split('\n').filter(Boolean).slice(-5000):[];
 function note(s){
-  logs.push(new Date().toTimeString().slice(0,8)+' '+s);if(logs.length>3000)logs.shift();
+  logs.push(new Date().toTimeString().slice(0,8)+' '+s);if(logs.length>5000)logs.shift();
   window.App?.appendLog(logs.at(-1));
-  $('log').textContent=logs.slice(-200).join('\n');
+  showLog();
+}
+// 화면에는 최근 것만 보이므로, 저장된 양과 가장 오래된 실행을 함께 알려 준다
+function showLog(){
+  const runs=logs.filter(l=>l.includes(' 버전 '));
+  $('kept').textContent=logs.length?'저장된 기록 '+logs.length+'줄, 실행 '+runs.length+'번. 아래에는 최근 200줄만 보입니다.':'';
+  $('log').textContent=logs.slice(-200).join('\n')||'아직 없음';
 }
 window.appNote=note;window.appAudio=()=>ctx?[ctx.state,ctx.currentTime]:null;
 
@@ -157,7 +163,7 @@ $('go').onclick=()=>{
   try{
     core=new Core.Classifier(clock());places=new Core.Places();key=alley='';lost=false;logged=saved=0;climbRef=null;
     audio();running=true;addEventListener('devicemotion',motion);
-    $('go').textContent='멈추기';note('버전 '+VERSION);
+    $('go').textContent='멈추기';const d=new Date();note('버전 '+VERSION+' · '+(d.getMonth()+1)+'월 '+d.getDate()+'일');
     watch=navigator.geolocation?.watchPosition(position,e=>note('위치를 못 받음: '+e.message),{enableHighAccuracy:true,maximumAge:0});
   }catch(e){note('시작 실패: '+e.message);$('info').textContent='시작하지 못했습니다: '+e.message}
 };
@@ -178,11 +184,14 @@ for(const b of $('pLevel').children)b.onclick=()=>{
 };
 for(const b of document.querySelectorAll('[data-move]'))b.onclick=()=>{P[b.dataset.move]++};
 $('pRest').onchange=()=>{P.restFor=+$('pRest').value};
-$('copy').onclick=async()=>{
-  try{await navigator.clipboard.writeText(logs.join('\n'));$('copy').textContent='복사됨 ('+logs.length+'줄)'}
-  catch(e){$('copy').textContent='복사 실패'}
-  setTimeout(()=>$('copy').textContent='기록 전체 복사',3000);
-};
-$('log').textContent=logs.slice(-200).join('\n')||'아직 없음';table();
+async function copy(button,lines){
+  const label=button.textContent;
+  try{await navigator.clipboard.writeText(lines.join('\n'));button.textContent='복사됨 ('+lines.length+'줄)'}
+  catch(e){button.textContent='복사 실패'}
+  setTimeout(()=>button.textContent=label,3000);
+}
+$('copy').onclick=()=>copy($('copy'),logs);
+$('copyRun').onclick=()=>copy($('copyRun'),Core.shorten(logs));
+showLog();table();
 }
 </script></body></html>

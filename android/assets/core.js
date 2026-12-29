@@ -119,7 +119,7 @@ class StepEngine {
 const RULE={
   stepShake:.8, stepHold:2, rideSpeed:8, rideFast:21, rideHold:8, leaveWalk:20, leaveStill:600,
   spotAfter:10, runSpm:140, runSpeed:9, hikeClimb:15, hikeKeep:6,
-  subwayAfter:40, roadAfter:30, roadMove:15, mountainClimb:25, mountainTurn:270, subwaySpeed:35,
+  trem:.3, stopBelow:.058, goAbove:.08, stopHold:6, climbJump:12, climbBlock:60, subwayAfter:40, roadAfter:30, roadMove:15, mountainClimb:25, mountainTurn:270, subwaySpeed:35,
 };
 // 레벨은 종류별. 쌓인 시간(초, 가중치 적용)이 LEVELS를 넘을 때마다 한 단계.
 const LEVELS=[0,600,2400,7200];
@@ -135,11 +135,12 @@ class Classifier{
   constructor(t=0){
     this.engine=new StepEngine();this.samples=[];this.lastData=-1e9;this.began=t;this.shake=0;this.tremor=0;this.stepAt=-1e9;this.stepRun=0;this.gapRun=0;this.spm=0;this.under=false;this.sky=0;
     this.sky2=null;this.walked=0;this.climbs=[];this.footPrev=null;this.offFoot=0;
+    this.rawAlts=[];this.liftAt=-1e9;this.shaky=.15;this.quiet=0;this.parked=false;
     this.fixAt=-1e9;this.acc=null;this.gps=0;this.gpsAt=-1e9;this.goodAt=-1e9;this.goodRun=0;this.movedAt=-1e9;
     this.trail=[];this.farPos=null;this.good=null;this.jump=null;this.movingAt=-1e9;this.est=0;this.estAt=-1e9;
     this.riding=false;this.fast=0;this.walkFor=0;this.stillFor=0;this.why='';
     this.alts=[];this.path=[];this.altFix=null;this.altOkAt=t;this.sharp=0;this.altBase=[];this.level='지상';this.cand='';this.candFor=0;
-    this.roll=0;this.kind=null;this.state='rest';this.restSince=t-60;this.lowFor=0;this.feet='walk';this.feetFor=0;this.prev=t;this.speed=0;
+    this.kind=null;this.state='rest';this.restSince=t-60;this.lowFor=0;this.feet='walk';this.feetFor=0;this.prev=t;this.speed=0;
   }
   accel(t,x,y,z){
     this.lastData=t;this.samples.push([t,Math.hypot(x,y,z)]);
@@ -194,6 +195,12 @@ class Classifier{
     // 고도. 브라우저·안드로이드 값은 타원체 기준이라 국내에서는 대략 25m 크게 나온다
     const h=typeof altitude==='number'?altitude-25:null;
     this.altFix=h!==null&&(altitudeAccuracy??99)<=30?{h,t,lat,lon}:null;
+    // 걸어서는 낼 수 없는 빠르기로 높이가 바뀌면 승강기거나 늦게 따라온 값이다
+    if(h!==null&&altitudeAccuracy<=10){
+      this.rawAlts=this.rawAlts.filter(q=>t-q.t<=15);
+      if(this.rawAlts.some(q=>Math.abs(h-q.h)>RULE.climbJump))this.liftAt=t;
+      this.rawAlts.push({h,t});
+    }
     if(h!==null&&altitudeAccuracy<=8){
       const last=this.alts.at(-1);
       const smooth=last&&t-last.t<30?last.h+(h-last.h)*.2:h;
@@ -205,7 +212,7 @@ class Classifier{
     if(this.altFix||this.sharp>=3||(this.level==='지상'&&accuracy<=10)||(h!==null&&altitudeAccuracy<=60&&accuracy<=30))this.altOkAt=t;
   }
   ride(v,why){
-    this.riding=v;this.fast=this.walkFor=this.stillFor=0;this.why=why||'';
+    this.riding=v;this.fast=this.walkFor=this.stillFor=this.quiet=0;this.parked=false;this.shaky=.15;this.why=why||'';
     if(v)this.kind=null;
   }
   climb(t){
@@ -216,6 +223,7 @@ class Classifier{
   // 하이킹용 높이: 하늘이 보이는 곳에서 걷는 동안의 변화만 더한다. 서 있거나 승강기·에스컬레이터로 옮긴 높이는 뺀다.
   walkClimb(t,onFoot){
     const a=this.sky2,p=this.footPrev;
+    if(t-this.liftAt<RULE.climbBlock){this.climbs=[];this.footPrev=null;return {rise:0,range:0}}
     if(onFoot&&a&&t-a.t<3){
       if(p&&a.t-p.t<15)this.walked+=a.h-p.h;
       this.footPrev=a;
@@ -280,8 +288,9 @@ class Classifier{
     this.fast=fast?this.fast+dt:0;
     if(!this.riding&&this.fast>RULE.rideHold)this.ride(true,'GPS 속도 '+Math.round(gps)+'km/h');
     if(this.riding){
-      this.walkFor=spm>80&&this.shake>1.2&&t-this.movingAt>30&&(gps===null||gps<9)?this.walkFor+dt:0;
-      if(this.walkFor>RULE.leaveWalk)this.ride(false,'다시 걷기');
+      const slow=gps!==null&&gps<8&&this.acc<=20;     // 하늘 아래에서 걷는 속도
+      this.walkFor=spm>80&&this.shake>1.2&&(slow||(gps===null&&t-this.movingAt>30))?this.walkFor+dt:0;
+      if(this.walkFor>(slow?10:RULE.leaveWalk))this.ride(false,'다시 걷기');
       this.stillFor=!lost&&this.shake<.08&&t-this.movingAt>30?this.stillFor+dt:0;
       if(this.stillFor>RULE.leaveStill)this.ride(false,'오래 멈춤');
     }
@@ -304,10 +313,13 @@ class Classifier{
       why=kind==='subway'?'정확한 GPS 속도 '+Math.round(Math.min(999,t-this.goodAt))+'초 없음':kind==='car'?'GPS 속도 이어짐':'오르내림 '+Math.round(climb)+'m, 굽이 '+Math.round(turn)+'도';
       if(this.why)why=this.why+', '+why;
       // 달리는지 서 있는지. 센서가 끊기면 달리는 중으로 본다
-      this.roll+=(Math.max(clamp((this.shake-.05)/.3),t-this.movingAt<30||lost?1:0)-this.roll)*(1-Math.exp(-dt/3));
+      // 손에서 폰을 만지는 큰 값은 잘라 내고 몇 초 평균을 본다
+      this.shaky+=(Math.min(RULE.trem,lost?RULE.trem:this.tremor)-this.shaky)*(1-Math.exp(-dt/3));
+      this.quiet=this.shaky<RULE.stopBelow?this.quiet+dt:0;
+      if(this.quiet>RULE.stopHold)this.parked=true;else if(this.shaky>RULE.goAbove)this.parked=false;
       if(kind!=='subway'&&gps!==null){speed=gps;source='GPS';stopped=gps<3}
       else{
-        stopped=this.roll<.3;
+        stopped=this.parked;
         speed=stopped?0:t-this.estAt<150?clamp(this.est,15,80):RULE.subwaySpeed;source='추정';
       }
     }else{
@@ -334,7 +346,7 @@ class Classifier{
     if(state==='rest'&&this.state!=='rest')this.restSince=t;
     if(state!==this.state)this.speed=speed;
     this.state=state;
-    this.speed+=(speed-this.speed)*(1-Math.exp(-dt/(speed<this.speed?1:2.5)));
+    this.speed=stopped?0:this.speed+(speed-this.speed)*(1-Math.exp(-dt/(speed<this.speed?1:2.5)));
     return {state,kind,stopped,speed:this.speed,source,why,alt:this.level,climb:kind==='hike'?up.range:climb,shake:this.shake,tremor:this.tremor,spm,
       restFor:state==='rest'?t-this.restSince:0,lost};
   }
@@ -370,6 +382,27 @@ class Progress{
   level(k){return levelOf(this.sec[k])}
 }
 
-const api={StepEngine,Classifier,Places,Progress,RULE,LEVELS,NAMES};
+// 마지막 실행만, 채팅에 붙을 만큼 줄인다: 30초 점검 줄은 빼고, 기지국은 바뀔 때만,
+// 위치는 30초에 하나, 탑승 중 5초 판정은 떨림 값만 한 줄에 12개씩 모은다.
+function shorten(lines){
+  let from=0;lines.forEach((l,i)=>{if(l.includes(' 버전 '))from=i});
+  const out=[];let cell='',at=-99,group=[];
+  const flush=()=>{if(group.length)out.push(group[0][0]+' 떨림(5초): '+group.map(q=>q[1]).join(' '));group=[]};
+  for(const l of lines.slice(from)){
+    const time=l.slice(0,8),sec=time.split(':').reduce((a,v)=>a*60+ +v,0),m=l.match(/판정: 탈것.*떨림 ([\d.]+)/);
+    if(l.includes(' 앱 30초'))continue;
+    if(m){group.push([time,m[1]]);if(group.length===12)flush();continue}
+    if(l.includes(' 기지국: ')){
+      const id=(l.match(/(?:nci|ci|cid) (\d+)/)||[])[1]||'없음';
+      if(id!==cell){cell=id;out.push(l)}
+      continue;
+    }
+    if(l.includes(' 위치 오차 ')){if(sec-at<30&&sec>=at)continue;at=sec}
+    else flush();
+    out.push(l);
+  }
+  flush();return out;
+}
+const api={shorten,StepEngine,Classifier,Places,Progress,RULE,LEVELS,NAMES};
 if(typeof module!=='undefined')module.exports=api;else window.Core=api;
 })();
