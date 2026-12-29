@@ -392,27 +392,23 @@ class Progress{
   tier(){return TIERS.filter(v=>this.level()>=v).length}
 }
 
-// 마지막 실행만, 채팅에 붙을 만큼 줄인다: 30초 점검 줄은 빼고, 기지국은 바뀔 때만,
-// 위치는 30초에 하나, 탑승 중 5초 판정은 떨림 값만 한 줄에 12개씩 모은다.
-function shorten(lines){
-  let from=0;lines.forEach((l,i)=>{if(l.includes(' 버전 '))from=i});
-  const out=[];let cell='',at=-99,group=[];
-  const flush=()=>{if(group.length)out.push(group[0][0]+' 떨림(5초): '+group.map(q=>q[1]).join(' '));group=[]};
-  for(const l of lines.slice(from)){
-    const time=l.slice(0,8),sec=time.split(':').reduce((a,v)=>a*60+ +v,0),m=l.match(/판정: 탈것.*떨림 ([\d.]+)/);
-    if(l.includes(' 앱 30초'))continue;
-    if(m){group.push([time,m[1]]);if(group.length===12)flush();continue}
-    if(l.includes(' 기지국: ')){
-      const id=(l.match(/(?:nci|ci|cid) (\d+)/)||[])[1]||'없음';
-      if(id!==cell){cell=id;out.push(l)}
-      continue;
-    }
-    if(l.includes(' 위치 오차 ')){if(sec-at<30&&sec>=at)continue;at=sec}
-    else flush();
-    out.push(l);
-  }
-  flush();return out;
+// 기록을 시작('버전' 줄)부터 다음 시작 전까지 한 덩어리로 나눈다. 멈춤 없이 끊긴 것도 한 덩어리.
+function sessions(lines){
+  const starts=[];lines.forEach((l,i)=>{if(/^\S+ 버전 /.test(l))starts.push(i)});
+  if(lines.length&&starts[0]!==0)starts.unshift(0);       // 앞부분이 잘려 나간 기록
+  const sec=l=>l.slice(0,8).split(':').reduce((a,v)=>a*60+ +v,0);
+  return starts.map((from,k)=>{
+    const part=lines.slice(from,starts[k+1]),head=part[0];
+    const stop=part.findIndex(l=>l.slice(9)==='멈춤');
+    const last=part[stop<0?part.length-1:stop];       // 멈춘 뒤의 미리 듣기 줄은 시간에서 뺀다
+    let date='';
+    const iso=head.match(/(\d{4}-\d\d-\d\d)/),ko=head.match(/(\d+)월 (\d+)일/);
+    if(iso)date=iso[1];else if(ko)date=ko[1]+'월 '+ko[2]+'일';
+    return {date,start:head.slice(0,5),end:last.slice(0,5),minutes:Math.round(((sec(last)-sec(head)+86400)%86400)/60),
+      version:(head.match(/APK ([\d.]+)/)||[])[1]||'',stopped:stop>=0,lines:part};
+  });
 }
-const api={shorten,StepEngine,Classifier,Places,Progress,RULE,RATE,TIERS,NAMES};
+const fileName=s=>'소리탐험_'+(s.date||'날짜모름').replace(/ /g,'')+'_'+(s.start+'-'+s.end).replace(/:/g,'')+(s.version?'_v'+s.version:'')+'.txt';
+const api={sessions,fileName,StepEngine,Classifier,Places,Progress,RULE,RATE,TIERS,NAMES};
 if(typeof module!=='undefined')module.exports=api;else window.Core=api;
 })();

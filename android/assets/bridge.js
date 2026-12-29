@@ -13,7 +13,6 @@ Object.defineProperty(navigator,'geolocation',{value:{
   clearWatch(){onPos=null;App.stop()}
 }});
 Object.defineProperty(navigator,'wakeLock',{value:{request:async()=>({release:async()=>{}})}});
-Object.defineProperty(navigator,'clipboard',{value:{writeText:async t=>{App.copy(t)}}});
 // samples: [센서 시각(초),x,y,z], fixes: [위도,경도,오차,속도,고도,고도 오차]
 const pump=()=>{
   for(const [id,q] of [...timers]){

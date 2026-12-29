@@ -17,6 +17,7 @@
         <category android:name="android.intent.category.LAUNCHER"/>
       </intent-filter>
     </activity>
+    <provider android:name=".LogProvider" android:authorities="app.soundexplorer.logs" android:exported="false" android:grantUriPermissions="true"/>
     <service android:name=".SoundService" android:exported="false" android:foregroundServiceType="location|mediaPlayback"/>
   </application>
 </manifest>

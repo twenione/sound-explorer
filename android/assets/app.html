@@ -11,6 +11,7 @@ button,select{min-height:52px;font:700 17px system-ui;border-radius:12px;border:
 button[aria-pressed=true]{background:#5a3d8c;border-color:#5a3d8c;color:#fff}
 #state{font-size:24px;font-weight:700;min-height:1.6em;margin:8px 0 0}
 pre{white-space:pre-wrap;font-size:12px;user-select:all}
+#list label{display:block;padding:10px 0;border-bottom:1px solid #8884}#list input{width:22px;height:22px;vertical-align:middle;margin-right:8px}
 fieldset{border:2px solid #5a3d8c;border-radius:12px;margin:0 0 12px;padding:10px}
 fieldset select,fieldset input[type=range]{width:100%;margin:0 0 8px}
 .row{display:flex;gap:6px;margin:0 0 8px}.row>*{flex:1}
@@ -32,7 +33,11 @@ fieldset select,fieldset input[type=range]{width:100%;margin:0 0 8px}
 <p id="info"></p>
 <p id="place"></p>
 <p id="level"></p>
-<details><summary>끊김 기록</summary><button id="copyRun" class="big">이번 실행만 짧게 복사</button><button id="copy" class="big">기록 전체 복사</button><p id="kept"></p><pre id="log">아직 없음</pre></details>
+<details id="records"><summary>끊김 기록</summary>
+<p>보낼 기록을 고르고 아래 버튼을 누른 뒤, 드라이브와 soundExp 폴더를 고릅니다.</p>
+<div id="list"></div>
+<button id="send" class="big">고른 기록 드라이브로 보내기</button>
+<details><summary>지금 기록 보기 (최근 200줄)</summary><pre id="log">아직 없음</pre></details></details>
 <p><small>이어폰을 끼고 시작을 누릅니다. 화면을 잠가도 계속됩니다. 위치와 기록은 이 폰의 앱에만 저장되고 어디로도 보내지 않습니다.</small></p>
 <!--include core.js-->
 <!--include synth.js-->
@@ -50,17 +55,27 @@ const progress=new Core.Progress(saved0===null?Core.Progress.fromOld(load('level
 const walked=saved0===null?{...cells}:load('walked');
 if(saved0===null){save('walked',walked);save('xp',progress.xp)}
 let ctx=null,synth=null,timer=null,watch=null,running=false,core=null,places=null,prev=0,saved=0,logged=0,lost=false,key='',alley='',climbRef=null;
-let logs=window.App?App.readLog().split('\n').filter(Boolean).slice(-5000):[];
+let logs=window.App?App.readLog().split('\n').filter(Boolean):[];
 function note(s){
-  logs.push(new Date().toTimeString().slice(0,8)+' '+s);if(logs.length>5000)logs.shift();
+  logs.push(new Date().toTimeString().slice(0,8)+' '+s);// 너무 쌓이면 가장 오래된 덩어리부터 지운다
+  if(logs.length>20000){const next=logs.findIndex((l,i)=>i>0&&l.includes(' 버전 '));logs.splice(0,next>0?next:1000)}
   window.App?.appendLog(logs.at(-1));
   showLog();
 }
-// 화면에는 최근 것만 보이므로, 저장된 양과 가장 오래된 실행을 함께 알려 준다
-function showLog(){
-  const runs=logs.filter(l=>l.includes(' 버전 '));
-  $('kept').textContent=logs.length?'저장된 기록 '+logs.length+'줄, 실행 '+runs.length+'번. 아래에는 최근 200줄만 보입니다.':'';
-  $('log').textContent=logs.slice(-200).join('\n')||'아직 없음';
+const showLog=()=>{$('log').textContent=logs.slice(-200).join('\n')||'아직 없음'};
+// 고를 수 있는 기록 목록, 최근 것이 위
+const chosen=new Set();
+function showList(){
+  const all=Core.sessions(logs);
+  $('list').replaceChildren(...all.map((s,i)=>{
+    const id=s.lines[0]+'|'+s.date,label=document.createElement('label'),box=document.createElement('input');
+    box.type='checkbox';box.checked=chosen.has(id);box.onchange=()=>box.checked?chosen.add(id):chosen.delete(id);
+    box.session=s;
+    const state=i===all.length-1&&running?' · 진행 중':'';
+    label.append(box,(s.date||'날짜 모름')+' '+s.start+'~'+s.end+' · '+s.minutes+'분'+(s.version?' · '+s.version:'')+state);
+    return label;
+  }).reverse());
+  if(!all.length)$('list').textContent='아직 기록이 없습니다.';
 }
 window.appNote=note;window.appAudio=()=>ctx?[ctx.state,ctx.currentTime]:null;
 
@@ -161,14 +176,14 @@ function stop(){
   running=false;save('xp',progress.xp);showLevel();removeEventListener('devicemotion',motion);
   navigator.geolocation?.clearWatch(watch);
   $('go').textContent='시작';$('ride').setAttribute('aria-pressed',false);
-  note('멈춤');silence();
+  note('멈춤');silence();showList();
 }
 $('go').onclick=()=>{
   if(running)return stop();
   try{
     core=new Core.Classifier(clock());places=new Core.Places();key=alley='';lost=false;logged=saved=0;climbRef=null;
     audio();running=true;addEventListener('devicemotion',motion);
-    $('go').textContent='멈추기';const d=new Date();note('버전 '+VERSION+' · '+(d.getMonth()+1)+'월 '+d.getDate()+'일');
+    $('go').textContent='멈추기';const d=new Date();const two=n=>String(n).padStart(2,'0');note('버전 '+VERSION+' · '+d.getFullYear()+'-'+two(d.getMonth()+1)+'-'+two(d.getDate()));
     watch=navigator.geolocation?.watchPosition(position,e=>note('위치를 못 받음: '+e.message),{enableHighAccuracy:true,maximumAge:0});
   }catch(e){note('시작 실패: '+e.message);$('info').textContent='시작하지 못했습니다: '+e.message}
 };
@@ -189,14 +204,17 @@ for(const b of $('pLevel').children)b.onclick=()=>{
 };
 for(const b of document.querySelectorAll('[data-move]'))b.onclick=()=>{P[b.dataset.move]++};
 $('pRest').onchange=()=>{P.restFor=+$('pRest').value};
-async function copy(button,lines){
-  const label=button.textContent;
-  try{await navigator.clipboard.writeText(lines.join('\n'));button.textContent='복사됨 ('+lines.length+'줄)'}
-  catch(e){button.textContent='복사 실패'}
-  setTimeout(()=>button.textContent=label,3000);
-}
-$('copy').onclick=()=>copy($('copy'),logs);
-$('copyRun').onclick=()=>copy($('copyRun'),Core.shorten(logs));
+$('records').ontoggle=()=>{if($('records').open)showList()};
+$('send').onclick=()=>{
+  const names=new Set(),files=[];
+  for(const box of $('list').querySelectorAll('input:checked')){
+    let name=Core.fileName(box.session);
+    for(let n=2;names.has(name);n++)name=Core.fileName(box.session).replace('.txt','_'+n+'.txt');
+    names.add(name);files.push([name,box.session.lines.join('\n')+'\n']);
+  }
+  if(!files.length){$('send').textContent='먼저 기록을 골라 주세요';setTimeout(()=>$('send').textContent='고른 기록 드라이브로 보내기',2000);return}
+  window.App?.share(JSON.stringify(files));
+};
 showLog();showLevel();
 }
 </script></body></html>
