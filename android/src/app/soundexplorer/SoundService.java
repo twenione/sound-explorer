@@ -39,6 +39,7 @@ import java.util.Locale;
 /** 화면이 잠겨도 센서와 위치를 받아 소리 페이지에 넣어 주는 포그라운드 서비스. */
 public class SoundService extends Service implements SensorEventListener, LocationListener {
     private static final String STOP = "app.soundexplorer.STOP";
+    private static final String TOGGLE = "app.soundexplorer.TOGGLE";
     private static final int FRAME_MS = 50;
     private static final int CELL_MS = 10000;
 
@@ -178,6 +179,10 @@ public class SoundService extends Service implements SensorEventListener, Locati
             Web.eval("document.getElementById('go').click()");
             return START_NOT_STICKY;
         }
+        if (intent != null && TOGGLE.equals(intent.getAction())) {
+            Web.eval("window.appToggle&&appToggle()");
+            return START_NOT_STICKY;
+        }
         boolean located = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
                 == PackageManager.PERMISSION_GRANTED
                 || checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
@@ -236,12 +241,15 @@ public class SoundService extends Service implements SensorEventListener, Locati
                 new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
         PendingIntent stop = PendingIntent.getService(this, 1,
                 new Intent(this, SoundService.class).setAction(STOP), PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent toggle = PendingIntent.getService(this, 2,
+                new Intent(this, SoundService.class).setAction(TOGGLE), PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, "run")
                 .setSmallIcon(R.drawable.icon)
                 .setContentTitle("소리 탐험")
                 .setContentText("움직임에 맞춰 소리를 내는 중")
                 .setContentIntent(open)
                 .setOngoing(true)
+                .addAction(new Notification.Action.Builder(null, "소리 바꾸기", toggle).build())
                 .addAction(new Notification.Action.Builder(null, "멈추기", stop).build())
                 .build();
     }
