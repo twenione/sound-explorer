@@ -117,7 +117,7 @@ class StepEngine {
 
 // ── 바꾸기 쉬운 값
 const RULE={
-  stepShake:.8, stepHold:2, rideSpeed:8, rideFast:21, rideHold:8, leaveWalk:20, leaveStill:600,
+  stepShake:.8, stepHold:2, carryShake:1, carryFrom:2.5, carryTo:10, rideSpeed:8, rideFast:21, rideHold:8, leaveWalk:20, leaveStill:600,
   spotAfter:10, runSpm:140, runSpeed:9, hikeClimb:15, hikeKeep:6,
   trem:.3, stopBelow:.058, goAbove:.08, stopHold:6, climbJump:12, climbBlock:60, subwayAfter:40, roadAfter:30, roadMove:15, mountainClimb:25, mountainTurn:270, subwaySpeed:35,
 };
@@ -283,6 +283,9 @@ class Classifier{
     else if((this.gapRun+=dt)>.6)this.stepRun=0;
     // 이미 걷는 중이면 바로 이어 간다
     if(stepping&&(this.stepRun>=RULE.stepHold||t-this.stepAt<1.5)){this.stepAt=t;this.spm=this.engine.spm()}
+    // 이미 걷는 중이면, 걸음이 잠깐 안 잡혀도 GPS가 걷는 속도이고 흔들리는 동안은 걷기를 이어 간다.
+    // 새로 걷기를 시작하게 하지는 않고, 멈춰서 흔들림이 줄면 바로 놓는다.
+    else if(!lost&&t-this.stepAt<1.5&&this.shake>RULE.carryShake&&gps!==null&&gps>=RULE.carryFrom&&gps<RULE.carryTo&&this.acc<=25)this.stepAt=t;
     const onFoot=t-this.stepAt<1.5;
     const spm=onFoot?this.spm:0;
     // 타기 시작과 내리기
