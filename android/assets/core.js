@@ -121,11 +121,13 @@ const RULE={
   spotAfter:10, runSpm:140, runSpeed:9, hikeClimb:15, hikeKeep:6,
   trem:.3, stopBelow:.058, goAbove:.08, stopHold:6, climbJump:12, climbBlock:60, subwayAfter:40, roadAfter:30, roadMove:15, mountainClimb:25, mountainTurn:270, subwaySpeed:35,
 };
-// 레벨은 종류별. 쌓인 시간(초, 가중치 적용)이 LEVELS를 넘을 때마다 한 단계.
-const LEVELS=[0,600,2400,7200];
-const WEIGHT={walk:1,run:1.5,hike:1.5,subway:.5,car:.5,mountain:.5};
-const CLIMB_BONUS=6;              // 하이킹에서 1m 오를 때마다 더해지는 초
-const levelOf=s=>LEVELS.filter(v=>(s||0)>=v).length;
+// 레벨은 사용자 하나. 앱이 도는 동안은 늘 경험치가 쌓이고, 행동에 따라 빠르기만 다르다 (1분당, 임시 값).
+const RATE={rest:.2,spot:3,vehicle:5,walk:10,run:20,hike:10};
+const CLIMB_XP=1;                 // 하이킹에서 1m 오를 때마다
+const PLACE_XP=5;                 // 내 발로 처음 가는 골목
+const TIERS=[1,3,6,10];           // 이 레벨에서 소리가 한 단계씩 열린다
+const levelOf=xp=>Math.floor((1+Math.sqrt(1+8*xp/100))/2);   // 다음 레벨까지 지금 레벨×100
+const startOf=level=>50*level*(level-1);
 
 const clamp=(v,a=0,b=1)=>Math.min(b,Math.max(a,v));
 const meters=(a,b)=>Math.hypot((a.lat-b.lat)*111320,(a.lon-b.lon)*111320*Math.cos(a.lat*Math.PI/180));
@@ -370,16 +372,24 @@ class Places{
 }
 
 class Progress{
-  constructor(data){this.sec={walk:0,run:0,hike:0,subway:0,car:0,mountain:0,...data};this.alt=null}
-  add(status,dt){
-    const k=status.kind;
-    if(!k||status.stopped||status.state==='spot'||status.state==='rest')return false;
-    const before=levelOf(this.sec[k]);
-    this.sec[k]+=dt*WEIGHT[k];
-    return levelOf(this.sec[k])>before;
+  constructor(xp=0){this.xp=xp}
+  // 0.6까지의 종류별 값(가중치를 곱한 초)을 원래 시간으로 되돌려 경험치로 바꾼다
+  static fromOld(sec){
+    const weight={walk:1,run:1.5,hike:1.5,subway:.5,car:.5,mountain:.5};
+    const rate={walk:RATE.walk,run:RATE.run,hike:RATE.hike,subway:RATE.vehicle,car:RATE.vehicle,mountain:RATE.vehicle};
+    return Object.keys(weight).reduce((sum,k)=>sum+(sec[k]||0)/weight[k]/60*rate[k],0);
   }
-  climbed(m){const before=levelOf(this.sec.hike);this.sec.hike+=m*CLIMB_BONUS;return levelOf(this.sec.hike)>before}
-  level(k){return levelOf(this.sec[k])}
+  rate(status){
+    if(status.state==='feet')return RATE[status.kind]??RATE.walk;
+    return RATE[status.state];
+  }
+  gain(n){const before=this.level();this.xp+=n;return this.level()>before}
+  add(status,dt){return this.gain(this.rate(status)*dt/60)}
+  climbed(m){return this.gain(m*CLIMB_XP)}
+  newPlace(){return this.gain(PLACE_XP)}
+  level(){return levelOf(this.xp)}
+  left(){return startOf(this.level()+1)-this.xp}
+  tier(){return TIERS.filter(v=>this.level()>=v).length}
 }
 
 // 마지막 실행만, 채팅에 붙을 만큼 줄인다: 30초 점검 줄은 빼고, 기지국은 바뀔 때만,
@@ -403,6 +413,6 @@ function shorten(lines){
   }
   flush();return out;
 }
-const api={shorten,StepEngine,Classifier,Places,Progress,RULE,LEVELS,NAMES};
+const api={shorten,StepEngine,Classifier,Places,Progress,RULE,RATE,TIERS,NAMES};
 if(typeof module!=='undefined')module.exports=api;else window.Core=api;
 })();

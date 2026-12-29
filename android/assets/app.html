@@ -14,7 +14,6 @@ pre{white-space:pre-wrap;font-size:12px;user-select:all}
 fieldset{border:2px solid #5a3d8c;border-radius:12px;margin:0 0 12px;padding:10px}
 fieldset select,fieldset input[type=range]{width:100%;margin:0 0 8px}
 .row{display:flex;gap:6px;margin:0 0 8px}.row>*{flex:1}
-table{border-collapse:collapse;width:100%}td{padding:2px 4px}td+td{text-align:right}
 </style></head><body>
 <h1>소리 탐험 <small>@VERSION@</small></h1>
 <button id="go" class="big">시작</button>
@@ -22,7 +21,7 @@ table{border-collapse:collapse;width:100%}td{padding:2px 4px}td+td{text-align:ri
 <button id="preview" class="big" aria-pressed="false">미리 듣기</button>
 <fieldset id="panel" hidden><legend>미리 듣기 (레벨과 기록은 그대로)</legend>
 <select id="pKind"><option value="walk">걷기</option><option value="run">달리기</option><option value="hike">하이킹</option><option value="subway">지하철</option><option value="car">자동차</option><option value="mountain">산악도로</option><option value="spot">제자리</option><option value="rest">쉼</option></select>
-<div class="row" id="pLevel"><button data-v="1" aria-pressed="true">레벨1</button><button data-v="2">레벨2</button><button data-v="3">레벨3</button><button data-v="4">레벨4</button></div>
+<div class="row" id="pLevel"><button data-v="1" aria-pressed="true">레벨1</button><button data-v="2">레벨3</button><button data-v="3">레벨6</button><button data-v="4">레벨10</button></div>
 <label>속도 <span id="pSpeedText"></span><input type="range" id="pSpeed" min="0" max="100"></label>
 <select id="pAlt"><option>지상</option><option>지하</option><option>산</option><option>빌딩</option></select>
 <div class="row"><button data-move="region">다른 도시</button><button data-move="town">다른 동네</button><button data-move="alley">다른 골목</button></div>
@@ -32,7 +31,7 @@ table{border-collapse:collapse;width:100%}td{padding:2px 4px}td+td{text-align:ri
 <p id="state" aria-live="polite"></p>
 <p id="info"></p>
 <p id="place"></p>
-<details><summary>종류별 레벨</summary><table id="levels"></table></details>
+<p id="level"></p>
 <details><summary>끊김 기록</summary><button id="copyRun" class="big">이번 실행만 짧게 복사</button><button id="copy" class="big">기록 전체 복사</button><p id="kept"></p><pre id="log">아직 없음</pre></details>
 <p><small>이어폰을 끼고 시작을 누릅니다. 화면을 잠가도 계속됩니다. 위치와 기록은 이 폰의 앱에만 저장되고 어디로도 보내지 않습니다.</small></p>
 <!--include core.js-->
@@ -44,7 +43,12 @@ const $=i=>document.getElementById(i);
 const clock=()=>performance.now()/1000;
 const load=k=>{try{return JSON.parse(localStorage.getItem(k))||{}}catch(e){return{}}};
 const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
-const NAMES=Core.NAMES,progress=new Core.Progress(load('levels')),cells=load('cells');
+const NAMES=Core.NAMES,cells=load('cells');
+// 처음 한 번, 예전 종류별 기록과 다녀간 골목을 이어받는다
+let saved0=null;try{saved0=localStorage.getItem('xp')}catch(e){}
+const progress=new Core.Progress(saved0===null?Core.Progress.fromOld(load('levels')):+saved0||0);
+const walked=saved0===null?{...cells}:load('walked');
+if(saved0===null){save('walked',walked);save('xp',progress.xp)}
 let ctx=null,synth=null,timer=null,watch=null,running=false,core=null,places=null,prev=0,saved=0,logged=0,lost=false,key='',alley='',climbRef=null;
 let logs=window.App?App.readLog().split('\n').filter(Boolean).slice(-5000):[];
 function note(s){
@@ -74,7 +78,7 @@ function previewParams(){
 function showPreview(){
   const p=previewParams(),v=Synth.voiceOf(p.place);
   $('pSpeedText').textContent=p.speed+'km/h';
-  $('state').textContent='미리 듣기: '+NAMES[p.kind]+' · 레벨 '+p.level;
+  $('state').textContent='미리 듣기: '+NAMES[p.kind]+' · 레벨 '+Core.TIERS[p.level-1];
   $('place').textContent='음계 '+v.scale.name+' · 악기 '+v.inst.name;
   $('info').textContent='';
 }
@@ -118,26 +122,29 @@ function tick(){
   const t=clock(),dt=Math.min(.5,t-prev);prev=t;
   if(ctx.state!=='running')ctx.resume();
   let status=null;
+  const levelUp=up=>{if(!up)return;note('레벨 올라감: '+progress.level());if(!preview)synth.levelUp(ctx.currentTime)};
   if(running){
     status=core.update(t);
     if(status.lost!==lost){lost=status.lost;note(lost?'센서 끊김':'센서 다시 들어옴')}
-    let up=progress.add(status,dt);
+    levelUp(progress.add(status,dt));
+    const a=places.now?.alley,spot=a&&a.row+':'+a.col;
+    if(spot&&status.state==='feet'&&!walked[spot]){walked[spot]=1;save('walked',walked);note('처음 걷는 골목');levelUp(progress.newPlace())}
     // 하이킹에서 오른 높이만큼 추가
     const h=core.alts.at(-1)?.h;
     if(status.kind==='hike'&&h!==undefined){
-      if(climbRef===null||h<climbRef)climbRef=h;else if(h-climbRef>=3){up=progress.climbed(h-climbRef)||up;climbRef=h}
+      if(climbRef===null||h<climbRef)climbRef=h;else if(h-climbRef>=3){levelUp(progress.climbed(h-climbRef));climbRef=h}
     }else climbRef=null;
-    if(up){note('레벨 올라감: '+NAMES[status.kind]+' '+progress.level(status.kind));if(!preview)synth.levelUp(ctx.currentTime)}
-    if(t-saved>10){saved=t;save('levels',progress.sec)}
+    if(t-saved>10){saved=t;save('xp',progress.xp)}
+    showLevel(progress.rate(status));
     arrive();
   }
   if(preview){synth.tick(ctx.currentTime,dt,previewParams());showPreview();return}
   if(!status)return;
-  const level=status.kind?progress.level(status.kind):status.state==='rest'?Math.max(...Object.keys(progress.sec).map(k=>progress.level(k))):1;
+  const level=progress.tier();
   synth.tick(ctx.currentTime,dt,{mode:status.state,kind:status.kind,speed:status.speed,climb:status.climb,stopped:status.stopped,
     restFor:status.restFor,alt:status.alt,level,place:places.now});
   const name=status.state==='vehicle'?'탈것 · '+NAMES[status.kind]+(status.stopped?' (정차)':''):status.state==='feet'?NAMES[status.kind]:NAMES[status.state];
-  const line=Math.round(status.speed)+'km/h('+status.source+'), 고도 '+status.alt+(status.kind?', 레벨 '+level:'');
+  const line=Math.round(status.speed)+'km/h('+status.source+'), 고도 '+status.alt+', 레벨 '+progress.level();
   $('ride').setAttribute('aria-pressed',core.riding);
   if(name!==key){key=name;note('상태: '+name+' (근거: '+status.why+') '+line)}
   // 타는 중에는 정차 기준을 맞추기 위해 5초마다 남긴다
@@ -146,14 +153,12 @@ function tick(){
   $('state').textContent=name;
   $('info').textContent=line;
   $('place').textContent=places.now?'음계 '+v.scale.name+' · 악기 '+v.inst.name:'위치 기다리는 중';
-  if(Math.floor(t)!==tick.table){tick.table=Math.floor(t);table()}
 }
-function table(){
-  $('levels').innerHTML=Object.keys(progress.sec).map(k=>'<tr><td>'+NAMES[k]+'</td><td>레벨 '+progress.level(k)+' · '+
-    Math.floor(progress.sec[k]/60)+'분'+(progress.level(k)<4?' / 다음 '+Core.LEVELS[progress.level(k)]/60+'분':'')+'</td></tr>').join('');
+function showLevel(rate){
+  $('level').textContent='레벨 '+progress.level()+' · 다음까지 '+Math.ceil(progress.left())+' exp'+(rate===undefined?'':' · 지금 1분에 '+rate+' exp');
 }
 function stop(){
-  running=false;save('levels',progress.sec);removeEventListener('devicemotion',motion);
+  running=false;save('xp',progress.xp);showLevel();removeEventListener('devicemotion',motion);
   navigator.geolocation?.clearWatch(watch);
   $('go').textContent='시작';$('ride').setAttribute('aria-pressed',false);
   note('멈춤');silence();
@@ -192,6 +197,6 @@ async function copy(button,lines){
 }
 $('copy').onclick=()=>copy($('copy'),logs);
 $('copyRun').onclick=()=>copy($('copyRun'),Core.shorten(logs));
-showLog();table();
+showLog();showLevel();
 }
 </script></body></html>
