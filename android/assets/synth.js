@@ -244,7 +244,7 @@ function create(ctx,rand=Math.random){
     o.connect(g).connect(out);o.start(t);o.stop(t+.2);
   }
   // 레벨 2: 결 사이에 되받는 물방울 같은 알갱이
-  const echo=(p,freq)=>{if(p.level>=2&&rand()<.35)drop(clamp(freq,500,2400),.18,.13)};
+  const echo=(p,freq)=>{if(p.level>=2&&rand()<.35)drop(clamp(freq,500,2400),.18,.24)};
   const grains=[   // 결마다 알갱이의 높이, 길이, 날카로움
     {f:900,dur:.35,q:3},{f:450,dur:.22,q:6},{f:3800,dur:.05,q:2},{f:1400,dur:.18,q:25},{f:700,dur:.07,q:12}];
   function sprinkle(p,dt,rate,pitch,level){
